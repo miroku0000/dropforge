@@ -176,11 +176,16 @@ def product_records(data):
         info = v.get("info") or {}
         avail = v.get("availabilityType") or {}
         ful = _sub(v, "fulfillment(") or {}
-        sth = False
+        sth, ship_free, ship_charge = False, False, None
         for opt in ful.get("fulfillmentOptions") or []:
             if opt.get("type") == "delivery" and opt.get("fulfillable"):
-                if any((s.get("type") == "sth") for s in (opt.get("services") or [])):
-                    sth = True
+                for s in opt.get("services") or []:
+                    if s.get("type") == "sth":
+                        sth = True
+                        ship_charge = s.get("totalCharge")
+                        # Oversized items (shelving, tool chests, cabinets) carry a $55
+                        # ship-to-home charge the pricer knows nothing about.
+                        ship_free = bool(s.get("hasFreeShipping")) and not ship_charge
         imgs = ((v.get("media") or {}).get("images")) or []
         img = imgs[0].get("url") if imgs else None
 
@@ -204,6 +209,8 @@ def product_records(data):
             "quantity_limit": info.get("quantityLimit"),
             "discontinued": bool(avail.get("discontinued")),
             "ship_to_home": sth,
+            "ship_free": ship_free,
+            "ship_charge": ship_charge,
             "backordered": bool(ful.get("backordered")),
             "image_url": img,
             "source": "homedepot",
@@ -224,6 +231,8 @@ def reject_reason(rec, args, brands):
         return "discontinued/backordered"
     if not rec["ship_to_home"]:
         return "no ship-to-home"
+    if not rec["ship_free"]:
+        return f"shipping charge ${rec['ship_charge'] or '?'} (oversized)"
     if brands and rec["brand"].strip().lower() not in brands:
         return f"brand '{rec['brand']}' not in allowlist"
     if (rec["rating"] or 0) < args.min_rating:
@@ -245,7 +254,7 @@ def reject_bucket(why):
     """Collapse a reject reason to a short label for the run summary."""
     if why.startswith("$"):
         return "price band"
-    for k in ("no ship-to-home", "no price", "discontinued", "brand", "rating", "reviews",
+    for k in ("no ship-to-home", "shipping charge", "no price", "discontinued", "brand", "rating", "reviews",
               "category", "bulk", "excluded"):
         if why.startswith(k):
             return k
@@ -371,7 +380,7 @@ def main():
                 with open(OUTPUT_FILE, "a") as f:
                     f.write(rec["hd_item"] + "\n")
                 mark_seen(rec["hd_item"])
-                seen.add(rec["hd_item"])
+            seen.add(rec["hd_item"])     # in-run dedup even on --dry-run
             if args.max_items and queued >= args.max_items:
                 break
         if args.max_items and queued >= args.max_items:
