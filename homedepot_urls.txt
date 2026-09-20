@@ -1,0 +1,86 @@
+# Home Depot source URLs for the Home Depot -> PriceYak pipeline.
+# One URL per line; lines starting with # are ignored. Search pages, category
+# pages and product pages (/p/.../<itemId>) all work. Each search fetch yields
+# 12-24 products, so coverage comes from MANY specific terms, not pagination.
+# Selection policy: Home Depot house brands (no Amazon price to compare against)
+# in parcel-shippable categories; the scraper enforces price band, ship-to-home,
+# rating/reviews, no multipacks, and the eBay market-price gate.
+
+# --- Husky (tools, tool storage)
+https://www.homedepot.com/s/husky%20socket%20set
+https://www.homedepot.com/s/husky%20wrench%20set
+https://www.homedepot.com/s/husky%20mechanics%20tool%20set
+https://www.homedepot.com/s/husky%20screwdriver%20set
+https://www.homedepot.com/s/husky%20plier%20set
+https://www.homedepot.com/s/husky%20ratchet
+https://www.homedepot.com/s/husky%20torque%20wrench
+https://www.homedepot.com/s/husky%20tool%20bag
+https://www.homedepot.com/s/husky%20tool%20box
+https://www.homedepot.com/s/husky%20air%20compressor%20accessories
+https://www.homedepot.com/s/husky%20impact%20socket
+https://www.homedepot.com/s/husky%20hex%20key%20set
+https://www.homedepot.com/s/husky%20tap%20and%20die
+https://www.homedepot.com/s/husky%20pipe%20wrench
+https://www.homedepot.com/s/husky%20level
+
+# --- RYOBI (ONE+ tools, batteries, accessories)
+https://www.homedepot.com/s/ryobi%20battery
+https://www.homedepot.com/s/ryobi%20one%2B%20charger
+https://www.homedepot.com/s/ryobi%20one%2B%20drill
+https://www.homedepot.com/s/ryobi%20one%2B%20impact%20driver
+https://www.homedepot.com/s/ryobi%20one%2B%20saw
+https://www.homedepot.com/s/ryobi%20one%2B%20light
+https://www.homedepot.com/s/ryobi%20one%2B%20fan
+https://www.homedepot.com/s/ryobi%20one%2B%20inflator
+https://www.homedepot.com/s/ryobi%20one%2B%20vacuum
+https://www.homedepot.com/s/ryobi%20one%2B%20sprayer
+https://www.homedepot.com/s/ryobi%20one%2B%20glue%20gun
+https://www.homedepot.com/s/ryobi%20one%2B%20rotary%20tool
+https://www.homedepot.com/s/ryobi%2040v%20battery
+https://www.homedepot.com/s/ryobi%20usb%20lithium
+https://www.homedepot.com/s/ryobi%20tool%20only
+
+# --- Everbilt / HDX (hardware, storage, fasteners)
+https://www.homedepot.com/s/everbilt%20garage%20storage
+https://www.homedepot.com/s/everbilt%20shelf%20bracket
+https://www.homedepot.com/s/everbilt%20sump%20pump
+https://www.homedepot.com/s/everbilt%20utility%20pump
+https://www.homedepot.com/s/everbilt%20door%20hardware
+https://www.homedepot.com/s/everbilt%20chain
+https://www.homedepot.com/s/hdx%20storage%20bin
+https://www.homedepot.com/s/hdx%20shelving
+https://www.homedepot.com/s/hdx%20tool%20set
+
+# --- Glacier Bay (plumbing: faucets, parts)
+https://www.homedepot.com/s/glacier%20bay%20kitchen%20faucet
+https://www.homedepot.com/s/glacier%20bay%20bathroom%20faucet
+https://www.homedepot.com/s/glacier%20bay%20shower%20head
+https://www.homedepot.com/s/glacier%20bay%20toilet%20seat
+https://www.homedepot.com/s/glacier%20bay%20water%20filter
+
+# --- Hampton Bay / Commercial Electric / Halo (lighting, electrical)
+https://www.homedepot.com/s/hampton%20bay%20ceiling%20fan%20remote
+https://www.homedepot.com/s/hampton%20bay%20light%20fixture
+https://www.homedepot.com/s/hampton%20bay%20outdoor%20light
+https://www.homedepot.com/s/hampton%20bay%20patio%20umbrella%20light
+https://www.homedepot.com/s/commercial%20electric%20recessed%20light
+https://www.homedepot.com/s/commercial%20electric%20led%20shop%20light
+https://www.homedepot.com/s/commercial%20electric%20under%20cabinet%20light
+https://www.homedepot.com/s/halo%20recessed%20light
+https://www.homedepot.com/s/ecosmart%20led%20bulbs
+
+# --- Defiant (locks, security)
+https://www.homedepot.com/s/defiant%20deadbolt
+https://www.homedepot.com/s/defiant%20smart%20lock
+https://www.homedepot.com/s/defiant%20motion%20sensor%20light
+https://www.homedepot.com/s/defiant%20timer
+
+# --- Vigoro / garden hand tools
+https://www.homedepot.com/s/vigoro%20hose%20reel
+https://www.homedepot.com/s/vigoro%20sprinkler
+https://www.homedepot.com/s/vigoro%20garden%20tool
+
+# --- Home Decorators Collection (small decor, hardware)
+https://www.homedepot.com/s/home%20decorators%20collection%20cabinet%20hardware
+https://www.homedepot.com/s/home%20decorators%20collection%20mirror
+https://www.homedepot.com/s/home%20decorators%20collection%20wall%20shelf
