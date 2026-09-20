@@ -75,7 +75,8 @@ TRAFFIC_GLOB = os.path.join(os.path.expanduser("~"), "Downloads", "eBay-Listings
 
 # ---- policy knobs ------------------------------------------------------------
 MODEL = "gpt-4o"
-MARGIN_FLOOR_ABS = 12.0     # % of sale price
+MARGIN_FLOOR_ABS = 9.0      # % of sale price (PriceYak floor is 10% since 2026-09-19; realized net runs
+                            # ~12 pts above nominal because fees are assumed at 18% vs ~13% actual)
 MARGIN_CEIL = 45.0
 MAX_STEP = 8.0              # max points moved per listing per run
 MAX_CHANGES = 120           # max listings changed per run
