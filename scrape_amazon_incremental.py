@@ -302,13 +302,20 @@ def main():
     min_price = 0
     max_price = 0  # 0 = no upper bound
     max_urls = 0  # 0 = scrape the whole list
+    def _val(i):
+        """Value following argv[i], or None if it's missing / is itself a flag
+        (an empty %MAX_PRICE% in airotate.bat produces '--max-price --max-urls')."""
+        if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('--'):
+            return sys.argv[i + 1]
+        print(f"[WARNING] {sys.argv[i]} given without a value -- ignoring it")
+        return None
     for i, arg in enumerate(sys.argv):
-        if arg == '--min-price' and i + 1 < len(sys.argv):
-            min_price = float(sys.argv[i + 1])
-        if arg == '--max-price' and i + 1 < len(sys.argv):
-            max_price = float(sys.argv[i + 1])
-        if arg == '--max-urls' and i + 1 < len(sys.argv):
-            max_urls = int(sys.argv[i + 1])
+        if arg == '--min-price' and _val(i) is not None:
+            min_price = float(_val(i))
+        if arg == '--max-price' and _val(i) is not None:
+            max_price = float(_val(i))
+        if arg == '--max-urls' and _val(i) is not None:
+            max_urls = int(_val(i))
 
     print("Starting incremental Amazon scraper with batch processing...")
     if min_price > 0:

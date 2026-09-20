@@ -7,7 +7,6 @@ import os
 import glob
 import json
 from datetime import datetime, timedelta
-import webbrowser
 from pathlib import Path
 
 def ensure_reports_directory():
@@ -705,9 +704,8 @@ def main():
     with open(latest_report, 'w', encoding='utf-8') as f:
         f.write(html_content)
     
-    # Open in default browser
-    print("\nOpening report in browser...")
-    webbrowser.open(str(latest_report.absolute()))
+    # NOTE: no webbrowser.open() here -- the pipeline runs unattended; the report
+    # is on disk at latest_report for whenever you want it.
     
     print("\n" + "="*60)
     print("REPORT GENERATION COMPLETE")

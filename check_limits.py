@@ -37,7 +37,16 @@ log = logging.getLogger(__name__)
 
 CONFIG = "listing_config.bat"
 STATE = "listing_state.json"
-KNOBS = ("PLAN_LIMIT", "MAX_LISTINGS", "MAX_URLS", "RELIST_MAX", "DELETE_MAX", "MIN_PRICE")
+KNOBS = ("PLAN_LIMIT", "MAX_LISTINGS", "MAX_URLS", "RELIST_MAX", "DELETE_MAX", "MIN_PRICE", "MAX_PRICE")
+# Knobs this controller never tunes but MUST carry through a rewrite. A knob
+# missing from KNOBS used to be silently dropped by write_config(), which left
+# airotate passing an empty --max-price and crashed the scrape step (Sep 2026).
+KNOB_DEFAULTS = {"MAX_PRICE": 150}
+KNOB_COMMENTS = {
+    "MAX_PRICE": ["REM Upper price bound for new scraping. Store is bound by eBay's ~$484,882 total-",
+                  "REM listed-value limit, so cheaper items = more listings under the same cap.",
+                  "REM $150 keeps new inventory in the cap-efficient band (~$97 avg fills the 5000 plan)."],
+}
 PLAN_BUFFER = 20   # keep the target this far under the PriceYak plan ceiling
 URLS_MIN, URLS_MAX = 200, 3000
 EBAY_QTY_FLOOR, EBAY_AMT_FLOOR = 800, 5000   # throttle below these monthly remainders
@@ -56,6 +65,8 @@ def parse_config():
                     cfg[m.group(1).upper()] = int(m.group(2))
                 except ValueError:
                     cfg[m.group(1).upper()] = m.group(2)
+    for k, v in KNOB_DEFAULTS.items():
+        cfg.setdefault(k, v)
     return cfg
 
 
@@ -63,12 +74,17 @@ def write_config(cfg):
     lines = ["@echo off",
              "REM Tunable listing knobs -- auto-adjusted by check_limits.py based on headroom.",
              "REM Edit MAX_LISTINGS to set your target store size; the rest self-tune."]
-    lines += [f"set {k}={cfg[k]}" for k in KNOBS]
+    for k in KNOBS:
+        lines += KNOB_COMMENTS.get(k, [])
+        lines.append(f"set {k}={cfg.get(k, KNOB_DEFAULTS.get(k, ''))}")
+    missing = [k for k in KNOBS if k not in cfg and k not in KNOB_DEFAULTS]
+    if missing:
+        raise RuntimeError(f"refusing to write {CONFIG}: no value for {missing}")
     with open(CONFIG, "w") as f:
         f.write("\n".join(lines) + "\n")
 
 
-def get_ebay_headroom(timeout=35):
+def get_ebay_headroom(timeout=90):
     """eBay monthly headroom (items, $) via ebay_limits.py in a SUBPROCESS so a
     slow/hanging OAuth refresh can't block this controller. Returns (None, None)
     on failure -- eBay isn't the binding constraint (the PriceYak plan is)."""

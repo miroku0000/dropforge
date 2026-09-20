@@ -182,9 +182,9 @@ def generate_ratings_report():
         print(f"  - {output_file_timestamped} (archived)")
         print("="*60)
         
-        # Open the file in the default application (Excel, etc.)
-        print(f"\\nOpening {output_file_standard}...")
-        os.startfile(output_file_standard)
+        # NOTE: no os.startfile() here -- it used to pop the CSV open in Excel on every
+        # airotate run, and Excel's file lock then made the NEXT run's write fail
+        # with "Permission denied".
         
         return True
         

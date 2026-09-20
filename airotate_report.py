@@ -39,6 +39,15 @@ STEP_RE = re.compile(r"\[STEP ([^\]]+)\]\s*(.*)")
 WARN_RE = re.compile(r"\[WARNING\]\s*(.*)", re.IGNORECASE)
 ERR_RE = re.compile(r"^(Traceback \(most recent call last\)|[A-Za-z_][\w.]*(Error|Exception): )")
 TIME_RE = re.compile(r"(Started|Finished) at:\s*(.*)")
+TRACEBACK_HDR = "Traceback (most recent call last):"
+
+# Steps whose failure means the store stops doing its job. A crash here gets an
+# explicit, plain-English title + urgent priority instead of a bare "N FAILED".
+CRITICAL_STEPS = {
+    "0":  "eBay OAuth refresh -- every later API step will fail",
+    "4":  "scrape + list NEW ITEMS -- no new listings were created this run",
+    "14": "send offers -- revenue-critical, no offers went out",
+}
 
 
 def _read_text(path):
@@ -71,8 +80,15 @@ def parse(path):
             (cur or _orphan(steps))["warnings"].append(mw.group(1).strip())
             continue
 
-        if ERR_RE.search(line.strip()) and cur is not None and len(cur["errors"]) < 3:
-            cur["errors"].append(line.strip()[:120])
+        if ERR_RE.search(line.strip()) and cur is not None:
+            txt = line.strip()[:120]
+            errs = cur["errors"]
+            # Keep the exception line ("ValueError: ...") rather than the bare
+            # "Traceback" header -- the header tells the phone nothing.
+            if errs and errs[-1] == TRACEBACK_HDR and txt != TRACEBACK_HDR:
+                errs[-1] = txt
+            elif len(errs) < 3:
+                errs.append(txt)
 
         mt = TIME_RE.search(line)
         if mt:
@@ -102,7 +118,12 @@ def build_digest(steps, metrics, times):
         body = "No steps were parsed from the run log -- the pipeline may not have started."
         return title, body, "urgent", {"steps": 0, "ok": 0, "issues": 0, "failed": 0}
 
-    if failed:
+    critical = [s for s in failed if s["id"] in CRITICAL_STEPS]
+    if critical:
+        c = critical[0]
+        title = f"airotate CRITICAL: step {c['id']} crashed ({CRITICAL_STEPS[c['id']].split(' -- ')[0]})"
+        prio = "urgent"
+    elif failed:
         title = f"airotate: {len(failed)} FAILED, {len(issues) - len(failed)} warn"
         prio = "high"
     elif issues:
@@ -112,12 +133,16 @@ def build_digest(steps, metrics, times):
         title = "airotate: all clear"
         prio = "low"
 
-    lines = [f"{len(steps)} steps -- {n_ok} ok, {len(issues)} with issues"]
+    lines = []
+    for c in critical:
+        lines.append(f"!!! STEP {c['id']} CRASHED: {CRITICAL_STEPS[c['id']]}")
+        lines.append(f"    {c['errors'][-1][:110]}")
+    lines.append(f"{len(steps)} steps -- {n_ok} ok, {len(issues)} with issues")
     if times.get("started") and times.get("finished"):
         lines.append(f"{times['started']}  ->  {times['finished']}")
     for s in issues:
         flag = "X" if s["errors"] else "!"
-        detail = (s["errors"][0] if s["errors"] else s["warnings"][0])[:90]
+        detail = (s["errors"][-1] if s["errors"] else s["warnings"][0])[:90]
         lines.append(f"{flag} [{s['id']}] {detail}")
     if metrics:
         lines.append("")

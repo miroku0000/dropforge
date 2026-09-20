@@ -18,6 +18,7 @@ Usage:
 
 import os
 import logging
+from datetime import datetime
 
 import requests
 
@@ -30,6 +31,10 @@ log = logging.getLogger(__name__)
 
 CONFIG_FILE = "notify_config.txt"
 DEFAULT_NTFY_SERVER = "https://ntfy.sh"
+# Alerts that no push channel accepted (e.g. ntfy 429 "daily quota reached")
+# are queued here and prepended to the next successful push, so a failure
+# digest can't silently vanish.
+UNDELIVERED_FILE = os.path.join("logs", "undelivered_notifications.txt")
 
 
 def _config():
@@ -49,6 +54,10 @@ def send(title, message, priority="default", tags=None):
     Returns True if at least one push channel accepted it."""
     cfg = _config()
     sent = False
+    backlog = _read_backlog()
+    if backlog:
+        message = ((message or "") + "\n\n--- " + f"{len(backlog)} earlier alert(s) were NOT delivered:\n"
+                   + "\n".join(backlog))
 
     topic = os.environ.get("NTFY_TOPIC") or cfg.get("ntfy_topic")
     if topic:
@@ -81,9 +90,37 @@ def send(title, message, priority="default", tags=None):
 
     first = (message or "").splitlines()[0] if message else ""
     log.info(f"[NOTIFY] {title} :: {first}")
-    if not sent:
+    if sent:
+        _clear_backlog()
+    else:
         log.info("(no push channel delivered; set ntfy_topic in notify_config.txt to get phone push)")
+        if topic or (tok and chat):     # a channel IS configured but rejected it
+            _queue_undelivered(title, first)
     return sent
+
+
+def _read_backlog():
+    try:
+        with open(UNDELIVERED_FILE, "r", encoding="utf-8") as f:
+            return [l.rstrip("\n") for l in f if l.strip()][-10:]
+    except OSError:
+        return []
+
+
+def _queue_undelivered(title, first):
+    try:
+        os.makedirs(os.path.dirname(UNDELIVERED_FILE), exist_ok=True)
+        with open(UNDELIVERED_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%m-%d %H:%M} {title} :: {first}"[:200] + "\n")
+    except OSError as e:
+        log.warning(f"could not queue undelivered alert: {e}")
+
+
+def _clear_backlog():
+    try:
+        os.remove(UNDELIVERED_FILE)
+    except OSError:
+        pass
 
 
 def _ascii(s):

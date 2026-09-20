@@ -7,10 +7,54 @@ Returns (quantity_remaining, amount_remaining) = how many more items / how much
 $ value you can list THIS calendar month.
 """
 
+import os
+from datetime import datetime, timedelta
+
 import requests
 import xml.etree.ElementTree as ET
 
-import ebay_utils
+# NOTE: deliberately does NOT import ebay_utils. Its module-level @cache
+# decorators (persist_cache) walk every file in the cache dirs on import --
+# hundreds of thousands of entries -- which took minutes and made this probe
+# time out on every run since June 2026. We only need the token string.
+CREDENTIALS_FILE = "credentials.txt"
+
+
+def _read_creds(path=CREDENTIALS_FILE):
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Credentials file not found: {path}")
+    creds = {}
+    with open(path, "r") as f:
+        for line in f:
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                creds[k.strip()] = v.strip()
+    return creds
+
+
+def _expired(creds):
+    """True if token_expiry is missing/unparseable or within 5 minutes of now."""
+    exp = creds.get("token_expiry", "")
+    try:
+        t = datetime.fromisoformat(exp.replace("Z", "")) if "T" in exp else datetime.strptime(exp, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return True
+    return datetime.now() >= t - timedelta(minutes=5)
+
+
+def _load_token(path=CREDENTIALS_FILE):
+    """Current OAuth user token, refreshing it first if it has expired. The
+    2-hour token is refreshed by airotate at 06:00, so the noon controller run
+    (and anything else off-cycle) would otherwise always see a stale one."""
+    creds = _read_creds(path)
+    if _expired(creds):
+        import ai_ebay_refresh_oauth_token
+        if ai_ebay_refresh_oauth_token.refresh_token():
+            creds = _read_creds(path)
+    if not creds.get("token"):
+        raise RuntimeError(f"no 'token=' line in {path}")
+    return creds["token"]
 
 ENDPOINT = "https://api.ebay.com/ws/api.dll"
 NS = {"e": "urn:ebay:apis:eBLBaseComponents"}
@@ -24,7 +68,7 @@ _BODY = """<?xml version="1.0" encoding="utf-8"?>
 
 def get_limits():
     """Return (quantity_remaining:int, amount_remaining:float). Raises on failure."""
-    tok = ebay_utils.load_credentials()["token"]
+    tok = _load_token()
     headers = {
         "X-EBAY-API-COMPATIBILITY-LEVEL": "1193",
         "X-EBAY-API-CALL-NAME": "GetMyeBaySelling",
