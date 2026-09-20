@@ -53,6 +53,12 @@ EBAY_QTY_FLOOR, EBAY_AMT_FLOOR = 800, 5000   # throttle below these monthly rema
 RESERVE_AMOUNT = 1000   # keep >= this much eBay $ headroom untouched so PriceYak can still
                         # revise prices UPWARD (an upward revise needs room under the selling
                         # limit); our own listing/growth automation must never consume it.
+# $-cap sizing of the scrape. The store is bound by eBay's total-listed-value
+# limit, not by the listing count, so MAX_URLS must never exceed what the
+# usable $ headroom can actually absorb. Observed yields (airotate logs, Sep 2026):
+# ~15 ASINs extracted per scrape URL, ~30% of PriceYak listing attempts succeed.
+ASINS_PER_URL = 15
+LIST_SUCCESS_RATE = 0.30
 
 
 def parse_config():
@@ -179,6 +185,20 @@ def main():
             new["MAX_LISTINGS"] = min(target + 300, ceiling)
             actions.append(f"store pinned; raising target to {new['MAX_LISTINGS']} (plan ceiling {ceiling})")
 
+    # $-cap bound: however large the count gap, only list what the usable $
+    # headroom can hold. avg new-listing price ~ midpoint of the scrape band.
+    dollar_line = ""
+    if usable_amt is not None:
+        avg_price = (float(cfg.get("MIN_PRICE", 50)) + float(cfg.get("MAX_PRICE", 150))) / 2.0
+        listings_budget = max(0.0, usable_amt) / avg_price
+        urls_budget = listings_budget / (ASINS_PER_URL * LIST_SUCCESS_RATE)
+        dollar_line = (f"$-bound: ${max(0.0, usable_amt):,.0f} usable / ${avg_price:.0f} avg = "
+                       f"~{listings_budget:.0f} listings = ~{urls_budget:.0f} URLs")
+        bound = _clamp(urls_budget, URLS_MIN, URLS_MAX)
+        if new["MAX_URLS"] > bound:
+            actions.append(f"$-cap bound -> MAX_URLS capped at {bound} (was heading to {new['MAX_URLS']})")
+            new["MAX_URLS"] = bound
+
     if not actions:
         actions.append("steady -- no change")
 
@@ -194,6 +214,7 @@ def main():
     lines = [
         f"active {active} / target {target} (gap {gap}); net since airotate {netstr}",
         ebay_line,
+    ] + ([dollar_line] if dollar_line else []) + [
         "actions: " + "; ".join(actions),
         f"next-run knobs: MAX_URLS {cfg['MAX_URLS']}->{new['MAX_URLS']}, "
         f"target {cfg['MAX_LISTINGS']}->{new['MAX_LISTINGS']}",

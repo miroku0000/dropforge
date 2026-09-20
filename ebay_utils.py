@@ -1133,8 +1133,8 @@ def save_refreshed_token(token_data, filepath="credentials.txt"):
                 continue
             lines.append(line)
     
-    # Add new token and expiry
-    lines.append(f"\n# OAuth token auto-refreshed {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    # Add new token and expiry (no per-refresh comment line: those piled up into
+    # hundreds of lines of noise in credentials.txt)
     lines.append(f"token={token_data['access_token']}\n")
     
     if 'expires_in' in token_data:
@@ -2332,8 +2332,9 @@ def print_available_models():
 
 # Cache LLM calls based primarily on item_id.
 # Include description and missing_specifics hash implicitly in the cache key via function arguments.
-# Use a relatively short expiry.
-@cache(dir=CACHE_DIR_LLM)
+# Use a relatively short expiry. (Had NO expiry until 2026-09-19 -> 265k files in
+# .cache_llm_data, and persist_cache walks every one of them at import time.)
+@cache(dir=CACHE_DIR_LLM, expiry=timedelta(days=90).total_seconds())
 def generate_specifics_with_ollama(
     item_id: str,  # Cache based on item_id
     description: str,  # Include description hash in cache key implicitly

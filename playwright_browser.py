@@ -25,6 +25,17 @@ CDP_PORT = 19222
 CAPTCHA_TIMEOUT = 300
 
 
+def safe_screenshot(page, path, full_page=False, timeout=10000):
+    """Best-effort page.screenshot: a slow render must never fail a pipeline step
+    (Steps 0e/0f were dying on 'Page.screenshot: Timeout 30000ms exceeded')."""
+    try:
+        page.screenshot(path=path, full_page=full_page, timeout=timeout)
+        return True
+    except Exception as e:
+        log.warning("Screenshot skipped (%s): %s", os.path.basename(str(path)), str(e).splitlines()[0][:100])
+        return False
+
+
 def _find_chrome():
     """Find the Chrome executable on Windows."""
     candidates = [

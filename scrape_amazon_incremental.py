@@ -297,6 +297,35 @@ def _prefilter_asins(asins: list[str]) -> list[str]:
         print(f"  Pre-filter skipped ({e})")
         return asins
 
+# Bulk / case-quantity SKUs never convert on eBay (a 12-pack at $313 sits next to
+# $15 singles) and each one burns $-cap that three fast items could use. The
+# 2026-09-17 price sample's worst offenders were all of this shape.
+_MULTIPACK_PATTERNS = [
+    (re.compile(r"\b(?:set|pack|case|box|carton|lot|bundle)\s+of\s+(\d+)\b", re.I), 10),
+    (re.compile(r"\b(\d+)\s*[- ]?(?:pack|pk|pcs|pieces|count|ct|rolls|bags|cans|bottles)\b", re.I), 10),
+    (re.compile(r"\b\d{1,3},\d{3}\s*/?\s*(?:ct|count|pcs|pack|pk)\b", re.I), 0),   # "2,000/CT"
+    (re.compile(r"\b\d+\s*/\s*(?:ct|pk|cs|bx|cn)\b", re.I), 0),                   # "96/CT"
+    (re.compile(r"\b(?:bulk|wholesale|case\s+pack|master\s+case)\b", re.I), 0),
+]
+
+
+def is_multipack(title):
+    """Return the matched text if the title looks like a bulk / case-quantity SKU."""
+    t = title or ""
+    for rx, min_n in _MULTIPACK_PATTERNS:
+        m = rx.search(t)
+        if not m:
+            continue
+        if min_n and m.groups() and m.group(1):
+            try:
+                if int(m.group(1)) < min_n:
+                    continue
+            except ValueError:
+                pass
+        return m.group(0)
+    return None
+
+
 def main():
     # Parse --min-price argument
     min_price = 0
@@ -388,6 +417,11 @@ def main():
                                 continue
                         except ValueError:
                             pass  # Can't parse price, let it through
+
+                    mp = is_multipack(details.get("title"))
+                    if mp:
+                        print(f"✗ Skipped (bulk/multipack '{mp}'): {details['title'][:50]}...")
+                        continue
 
                     # Skip ASINs PriceYak will predictably reject (blacklist / known permanent fail)
                     if not _prefilter_asins([details["asin"]]):

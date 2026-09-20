@@ -73,6 +73,16 @@ if errorlevel 1 (
     echo [WARNING] Cap reclaim had issues, continuing...
 )
 
+REM Step 0-PRICE (Sundays only): sample listings vs the eBay market and end
+REM never-sold ones priced >=1.5x the median comparable offer (undercut by >=90%%
+REM of >=8 competitors). Those never convert and just hold $-cap.
+echo/
+echo [STEP 0-PRICE] Weekly price-competitiveness check (ends never-sold overpriced)...
+python ai_ebay_price_competitiveness.py --weekly --sample 300 --end-above 1.5
+if errorlevel 1 (
+    echo [WARNING] Price competitiveness check had issues, continuing...
+)
+
 REM Step 0-OOS: Remove listings that have been out of stock (Amazon source)
 REM for too long. PriceYak reports quantity==0 + oos_time; end anything OOS for
 REM >= 14 days via the same bulk_delist endpoint priceyakbulkdelete.py uses.

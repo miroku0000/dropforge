@@ -19,8 +19,13 @@ set RUNLOG=logs\airotate_%TS%.log
 echo Running airotate -- logging to %RUNLOG%
 echo/
 
-REM Tee airotate's combined output to console AND the run log.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "cmd /c '.\airotate.bat' 2>&1 | Tee-Object -FilePath '%RUNLOG%'"
+REM Roll the shared application log monthly BEFORE any python opens it.
+python rotate_logs.py
+
+REM Tee airotate's combined output to console AND the run log, as UTF-8.
+REM (Tee-Object in Windows PowerShell 5.1 writes UTF-16 with no encoding option,
+REM  which made the run logs un-greppable without decoding.)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "cmd /c '.\airotate.bat' 2>&1 | ForEach-Object { $_; Add-Content -LiteralPath '%RUNLOG%' -Value $_ -Encoding UTF8 }"
 
 echo/
 echo [REPORT] Summarizing run and sending digest...

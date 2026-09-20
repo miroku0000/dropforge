@@ -118,7 +118,12 @@ def save_token(new_token, expires_in):
         else:
             new_lines.append(line)
 
-    new_lines.append(f"\n# OAuth token auto-refreshed {now.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    # Replace in place only -- no per-refresh comment line (they piled up into
+    # hundreds of lines of noise). Append the keys only if they were missing.
+    if not any(l.startswith("token=") for l in new_lines):
+        new_lines.append(f"token={new_token}\n")
+    if not any(l.startswith("token_expiry=") for l in new_lines):
+        new_lines.append(f"token_expiry={expiry.isoformat()}\n")
 
     with open("credentials.txt", "w") as f:
         f.writelines(new_lines)

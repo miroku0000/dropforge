@@ -1,26 +1,71 @@
+"""
+Cache pruning (airotate Step 3).
+
+Why this matters more than it looks: ebay_utils decorates functions with
+persist_cache's @cache, and that library lists + file-locks EVERY entry in each
+cache dir at IMPORT time. With 265k files in .cache_llm_data (Sep 2026) every
+script that imported ebay_utils stalled for minutes before doing anything.
+Keeping the dirs small keeps the whole pipeline fast.
+
+Ages mirror the decorator expiries in ebay_utils.py (mtime = last-set time).
+Deletions are capped per run so a first pass over a huge dir cannot block the
+pipeline; it just chips away daily.
+
+Usage:
+    python ebay_clear_old_item_cache.py
+"""
+
 import os
 import time
 
-dir_path = r"D:\zikprocessor\src\.cache_item_details"
-limit_days = 1
-max_deletions = 200
+SRC = os.path.dirname(os.path.abspath(__file__))
 
-threshold = time.time() - limit_days * 86400
+# (dir, max age days, max deletions per run)
+RULES = [
+    (".cache_item_details", 1, 200),        # original behaviour
+    (".cache_llm_data", 90, 25000),         # generate_specifics_with_ollama & friends
+    (".cache_llm_data_desc", 30, 5000),
+    (".cache_oai_data_desc", 30, 5000),
+    (".cache_hitcount", 1, 5000),
+]
+STALE_LOCK_DAYS = 1   # orphan *.lock files left by a killed process
 
-# Collect eligible files with their modification times
-files = []
-for filename in os.listdir(dir_path):
-    file_path = os.path.join(dir_path, filename)
-    if os.path.isfile(file_path):
-        file_mtime = os.path.getmtime(file_path)
-        if file_mtime < threshold:
-            files.append((file_mtime, file_path))
 
-# Sort by oldest first and select up to max_deletions
-files.sort()
-files_to_delete = files[:max_deletions]
+def prune(dirname, max_age_days, max_deletions):
+    path = os.path.join(SRC, dirname)
+    if not os.path.isdir(path):
+        return
+    now = time.time()
+    threshold = now - max_age_days * 86400
+    lock_threshold = now - STALE_LOCK_DAYS * 86400
+    expired, locks, total = [], [], 0
+    with os.scandir(path) as it:
+        for e in it:
+            if not e.is_file():
+                continue
+            total += 1
+            try:
+                mtime = e.stat().st_mtime
+            except OSError:
+                continue
+            if e.name.endswith(".lock"):
+                if mtime < lock_threshold:
+                    locks.append(e.path)
+            elif mtime < threshold:
+                expired.append((mtime, e.path))
+    expired.sort()
+    victims = [p for _, p in expired[:max_deletions]] + locks
+    removed = 0
+    for p in victims:
+        try:
+            os.remove(p)
+            removed += 1
+        except OSError:
+            pass
+    print(f"{dirname}: {total} files, {len(expired)} older than {max_age_days}d, "
+          f"{len(locks)} stale locks -> removed {removed} (cap {max_deletions}/run)")
 
-# Delete selected files
-for mtime, file_path in files_to_delete:
-    os.remove(file_path)
-    print(f"Deleted: {file_path}")
+
+if __name__ == "__main__":
+    for d, days, cap in RULES:
+        prune(d, days, cap)

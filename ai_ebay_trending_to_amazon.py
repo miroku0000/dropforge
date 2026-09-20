@@ -15,7 +15,7 @@ import argparse
 from urllib.parse import quote_plus
 from datetime import datetime
 from playwright.sync_api import sync_playwright
-from playwright_browser import launch_ebay_browser
+from playwright_browser import launch_ebay_browser, safe_screenshot
 
 logging.basicConfig(
     level=logging.INFO,
@@ -64,7 +64,7 @@ def scrape_trending_keywords():
 
             # Screenshot
             ss = os.path.join(DOWNLOAD_DIR, f"trending_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-            page.screenshot(path=ss, full_page=True)
+            safe_screenshot(page, ss, full_page=True)
             log.info(f"Page screenshot: {ss}")
 
             # Extract trending category names from the cards
@@ -137,10 +137,7 @@ def scrape_trending_keywords():
         except Exception as e:
             log.error(f"Failed: {e}")
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            try:
-                page.screenshot(path=os.path.join(DOWNLOAD_DIR, f"trending_error_{ts}.png"))
-            except Exception:
-                pass
+            safe_screenshot(page, os.path.join(DOWNLOAD_DIR, f"trending_error_{ts}.png"))
             raise
 
         finally:

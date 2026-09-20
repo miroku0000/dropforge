@@ -14,7 +14,7 @@ import os
 import logging
 from datetime import datetime
 from playwright.sync_api import sync_playwright
-from playwright_browser import launch_ebay_browser
+from playwright_browser import launch_ebay_browser, safe_screenshot
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,7 +71,7 @@ def download_suggested_priority_report(campaign_id=CAMPAIGN_ID):
 
             # Screenshot the popup
             ss_popup = os.path.join(DOWNLOAD_DIR, f"sp_popup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-            page.screenshot(path=ss_popup, full_page=True)
+            safe_screenshot(page, ss_popup, full_page=True)
             log.info(f"Popup screenshot: {ss_popup}")
 
             # 3. Check the "Listing report" checkbox
@@ -145,7 +145,7 @@ def download_suggested_priority_report(campaign_id=CAMPAIGN_ID):
 
             # Screenshot after clicking generate
             ss_after = os.path.join(DOWNLOAD_DIR, f"sp_after_generate_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-            page.screenshot(path=ss_after, full_page=True)
+            safe_screenshot(page, ss_after, full_page=True)
             log.info(f"Post-generate screenshot: {ss_after}")
 
             # 5. Wait for Download button/link and download the file
@@ -184,17 +184,14 @@ def download_suggested_priority_report(campaign_id=CAMPAIGN_ID):
 
             if not download_clicked:
                 ss_final = os.path.join(DOWNLOAD_DIR, f"sp_no_download_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-                page.screenshot(path=ss_final, full_page=True)
+                safe_screenshot(page, ss_final, full_page=True)
                 log.error(f"No download link found. Screenshot: {ss_final}")
                 return None
 
         except Exception as e:
             log.error(f"Failed: {e}")
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            try:
-                page.screenshot(path=os.path.join(DOWNLOAD_DIR, f"sp_screenshot_error_{ts}.png"))
-            except Exception:
-                pass
+            safe_screenshot(page, os.path.join(DOWNLOAD_DIR, f"sp_screenshot_error_{ts}.png"))
             raise
 
         finally:

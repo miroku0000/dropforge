@@ -24,7 +24,10 @@ Usage:
 """
 
 import os
+import re
+import io
 import csv
+import glob
 import time
 import argparse
 import logging
@@ -46,6 +49,10 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 DATA_DIR = os.path.join("d:\\", "zikprocessor", "data")
+TRAFFIC_GLOB = os.path.join(os.path.expanduser("~"), "Downloads", "eBay-ListingsTrafficReport-*.csv")
+TRAFFIC_MAX_AGE_DAYS = 3      # ignore a stale report (Step 0a downloads a fresh one daily)
+TRAFFIC_MIN_WINDOW_DAYS = 28  # "zero clicks" only means something over a full month
+ZERO_CLICK_MIN_AGE_DAYS = 45  # listing must be this old (listed before the window opened)
 BULK_DELIST_URL = "https://www.priceyak.com/v0/account/{}/listings/bulk_delist".format(config.PY_ACCOUNT_ID)
 
 
@@ -78,6 +85,73 @@ def bulk_delist(token, itemids):
     return requests.post(BULK_DELIST_URL, headers=h, json={"itemids": itemids, "shred": False}, timeout=120)
 
 
+def load_traffic():
+    """Latest eBay listings traffic report -> ({item_id: zero_page_views}, window_days).
+    Returns ({}, 0) if there is no fresh, usable report."""
+    paths = glob.glob(TRAFFIC_GLOB)
+    if not paths:
+        log.warning("zero-click rule skipped: no traffic report in Downloads")
+        return {}, 0
+    path = max(paths, key=os.path.getmtime)
+    age_d = (time.time() - os.path.getmtime(path)) / 86400.0
+    if age_d > TRAFFIC_MAX_AGE_DAYS:
+        log.warning("zero-click rule skipped: traffic report is %.1f days old (%s)", age_d, path)
+        return {}, 0
+    raw = open(path, encoding="utf-8-sig", errors="ignore").read().splitlines()
+    window = 0
+    for line in raw[:12]:
+        m = re.search(r"Report for (\w+ \d+, \d{4}) to (\w+ \d+, \d{4})", line)
+        if m:
+            a = datetime.strptime(m.group(1), "%b %d, %Y")
+            b = datetime.strptime(m.group(2), "%b %d, %Y")
+            window = (b - a).days + 1
+            break
+    if window < TRAFFIC_MIN_WINDOW_DAYS:
+        log.warning("zero-click rule skipped: report window %d d < %d d", window, TRAFFIC_MIN_WINDOW_DAYS)
+        return {}, 0
+    hdr = next((i for i, l in enumerate(raw) if "Total impressions" in l), None)
+    if hdr is None:
+        log.warning("zero-click rule skipped: no header row in %s", path)
+        return {}, 0
+    rows = list(csv.DictReader(io.StringIO("\n".join(raw[hdr:]))))
+    ctr_col = next((c for c in rows[0] if "click-through rate" in c.lower()), None) if rows else None
+    id_col = next((c for c in rows[0] if "item id" in c.lower()), None) if rows else None
+    if not ctr_col or not id_col:
+        log.warning("zero-click rule skipped: unexpected columns in %s", path)
+        return {}, 0
+
+    def num(x):
+        x = str(x or "").strip().replace(",", "").replace("%", "")
+        try:
+            return float(x)
+        except ValueError:
+            return 0.0
+
+    out = {}
+    for r in rows:
+        iid = re.sub(r"[^0-9]", "", r.get(id_col) or "")
+        if iid:
+            out[iid] = num(r.get(ctr_col)) == 0.0     # CTR 0 <=> zero page views
+    log.info("traffic report %s: %d listings, %d-day window, %d with zero clicks",
+             os.path.basename(path), len(out), window, sum(out.values()))
+    return out, window
+
+
+def zero_click(it, now, traffic):
+    """Rule D: ANY price, 0 sales, listed > ZERO_CLICK_MIN_AGE_DAYS ago, and zero
+    page views across the traffic-report window. 61% of the store sat in this
+    bucket on 2026-09-19; each such listing holds $-cap a fresh item could use."""
+    price = (it.get("price") or 0) / 100.0
+    if (it.get("quantity") or 0) <= 0 or price <= 0 or (it.get("order_count") or 0) > 0:
+        return None
+    age_d = (now - (it.get("created_time") or now)) / 86400.0
+    if age_d <= ZERO_CLICK_MIN_AGE_DAYS:
+        return None
+    if traffic.get(str(it.get("itemid"))):
+        return "D: 0 clicks in report window, 0 sales, >%dd" % ZERO_CLICK_MIN_AGE_DAYS
+    return None
+
+
 def should_cull(it, now):
     price = (it.get("price") or 0) / 100.0
     qty = it.get("quantity") or 0
@@ -103,6 +177,10 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--max-end", type=int, default=1000, help="Cap listings ended per run (default 1000)")
     ap.add_argument("--no-push", action="store_true")
+    ap.add_argument("--max-zero-click", type=int, default=150,
+                    help="Cap zero-click (rule D) listings ended per run, priciest first (default 150). "
+                         "Paced so the freed cap roughly matches what one day's scrape can refill.")
+    ap.add_argument("--no-zero-click", action="store_true", help="Disable rule D")
     args = ap.parse_args()
     os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -111,13 +189,25 @@ def main():
     now = time.time()
     total_cap = sum(((it.get("price") or 0) / 100.0) * (it.get("quantity") or 0) for it in items)
 
-    cull = []
+    traffic = {} if args.no_zero_click else load_traffic()[0]
+
+    cull, zc = [], []
     for it in items:
+        price = (it.get("price") or 0) / 100.0
+        title = (it.get("title") or "")[:55]
         reason = should_cull(it, now)
         if reason:
-            price = (it.get("price") or 0) / 100.0
-            cull.append((str(it.get("itemid")), price, reason, (it.get("title") or "")[:55]))
+            cull.append((str(it.get("itemid")), price, reason, title))
+            continue
+        reason = zero_click(it, now, traffic) if traffic else None
+        if reason:
+            zc.append((str(it.get("itemid")), price, reason, title))
     cull.sort(key=lambda x: -x[1])  # end priciest first (most cap per delist)
+    zc.sort(key=lambda x: -x[1])
+    if zc:
+        log.info("zero-click candidates: %d ($%s of cap); ending at most %d this run",
+                 len(zc), "{:,.0f}".format(sum(p for _, p, _, _ in zc)), args.max_zero_click)
+    cull += zc[: args.max_zero_click]
     freed = sum(p for _, p, _, _ in cull)
 
     log.info(f"Active: {len(items)} listings, ${total_cap:,.0f} cap used. Cull candidates: "
