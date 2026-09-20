@@ -174,6 +174,18 @@ if errorlevel 1 (
     echo [WARNING] Listings traffic report download had issues, continuing...
 )
 
+REM Step 0-AIPRICE: AI per-listing margin tuning. Uses the traffic report just
+REM downloaded + eBay Browse comparables; GPT-4o picks a target margin per
+REM candidate; code-side guardrails (floor/ceiling/step/count) then write
+REM PriceYak override_pricer. Verifies yesterday's overrides moved prices and
+REM pauses itself (urgent alert) if they did not.
+echo/
+echo [STEP 0-AIPRICE] AI price optimization (per-listing margins)...
+python ai_priceyak_price_optimizer.py --apply
+if errorlevel 1 (
+    echo [WARNING] AI price optimization had issues, continuing...
+)
+
 REM Step 0c: Download eBay Ads Report (Automagical)
 echo [STEP 0c] Downloading eBay Ads Report (Past 14 days)...
 python ai_ebay_download_automagical.py ebay_ads_report

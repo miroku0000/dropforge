@@ -90,11 +90,16 @@ def query_terms(title, n=12):
     return " ".join(kept) if kept else " ".join(words[:n])
 
 
-def browse_prices(ebay_token, query, limit=25):
+def browse_prices(ebay_token, query, limit=25, category_id=None):
+    """Prices of comparable NEW fixed-price offers. Passing the listing's own eBay
+    category_id keeps cross-category junk (a $4 accessory matching a $60 tool's
+    title words) out of the comparison."""
     h = {"Authorization": "Bearer " + ebay_token, "Accept": "application/json",
          "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"}
     params = {"q": query, "limit": limit,
               "filter": "buyingOptions:{FIXED_PRICE},conditions:{NEW}"}
+    if category_id:
+        params["category_ids"] = str(category_id)
     try:
         r = requests.get(BROWSE_URL, headers=h, params=params, timeout=40)
         if r.status_code != 200:
