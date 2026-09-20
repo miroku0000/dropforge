@@ -14,7 +14,7 @@ import time
 import logging
 from datetime import datetime
 from playwright.sync_api import sync_playwright
-from playwright_browser import launch_ebay_browser, _is_bot_blocked, _wait_for_captcha
+from playwright_browser import launch_ebay_browser, _is_bot_blocked, _wait_for_captcha, safe_screenshot
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,7 +77,7 @@ def download_listings_traffic_report():
 
             if not download_btn.is_visible(timeout=5000):
                 ss = os.path.join(DOWNLOAD_DIR, f"traffic_no_btn_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-                page.screenshot(path=ss, full_page=True)
+                safe_screenshot(page, ss, full_page=True)
                 log.error(f"Could not find download button. Screenshot: {ss}")
                 raise RuntimeError("Download button not found")
 
@@ -102,7 +102,7 @@ def download_listings_traffic_report():
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             ss_path = os.path.join(DOWNLOAD_DIR, f"traffic_error_{ts}.png")
             try:
-                page.screenshot(path=ss_path)
+                safe_screenshot(page, ss_path)
                 log.info(f"Screenshot saved: {ss_path}")
             except Exception:
                 pass

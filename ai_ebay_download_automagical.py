@@ -18,7 +18,7 @@ import sys
 import logging
 from datetime import datetime
 from playwright.sync_api import sync_playwright
-from playwright_browser import launch_ebay_browser
+from playwright_browser import launch_ebay_browser, safe_screenshot
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,7 +79,7 @@ def generate_report(campaign_id=CAMPAIGN_ID, days_back=14):
             # 3. Take screenshot of the popup so we can see what's there
             page.wait_for_timeout(2000)
             ss_popup = os.path.join(DOWNLOAD_DIR, f"popup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-            page.screenshot(path=ss_popup, full_page=True)
+            safe_screenshot(page, ss_popup, full_page=True)
             log.info(f"Popup screenshot saved: {ss_popup}")
 
             # Also dump the popup HTML to help debug
@@ -173,7 +173,7 @@ def generate_report(campaign_id=CAMPAIGN_ID, days_back=14):
 
             # Take screenshot to see current state
             ss_after = os.path.join(DOWNLOAD_DIR, f"after_generate_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-            page.screenshot(path=ss_after, full_page=True)
+            safe_screenshot(page, ss_after, full_page=True)
             log.info(f"Post-generate screenshot: {ss_after}")
 
             # Now look for a Download button/link that appears after generation
@@ -215,7 +215,7 @@ def generate_report(campaign_id=CAMPAIGN_ID, days_back=14):
             if not download_clicked:
                 # Final screenshot
                 ss_final = os.path.join(DOWNLOAD_DIR, f"no_download_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
-                page.screenshot(path=ss_final, full_page=True)
+                safe_screenshot(page, ss_final, full_page=True)
                 log.error(f"No download link found after waiting. Screenshot: {ss_final}")
                 return None
 
@@ -225,7 +225,7 @@ def generate_report(campaign_id=CAMPAIGN_ID, days_back=14):
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             ss_path = os.path.join(DOWNLOAD_DIR, f"screenshot_error_{ts}.png")
             try:
-                page.screenshot(path=ss_path)
+                safe_screenshot(page, ss_path)
                 log.info(f"Screenshot saved: {ss_path}")
             except Exception:
                 pass
