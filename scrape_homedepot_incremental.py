@@ -264,8 +264,16 @@ def reject_bucket(why):
 def market_gate(rec, ebay_token, args):
     """Returns (ok, note). Uses the eBay Browse comparables from the price audit."""
     from ai_ebay_price_competitiveness import query_terms, browse_prices
-    q = query_terms(f"{rec['brand']} {rec['title']}")
-    comps = browse_prices(ebay_token, q)
+    # Brand + model number first: it pins the exact product (a 4-pack vs a single,
+    # a 70-piece set vs a 20-piece) far better than title words. Title fallback
+    # only when the model search is too thin.
+    comps = []
+    if rec.get("model"):
+        comps = browse_prices(ebay_token, f"{rec['brand']} {rec['model']}".strip())
+        rec["comp_query"] = "model"
+    if len(comps) < args.gate_min_comps:
+        comps = browse_prices(ebay_token, query_terms(f"{rec['brand']} {rec['title']}"))
+        rec["comp_query"] = "title"
     proj = projected_ebay_price(rec["price"])
     rec["projected_ebay_price"] = round(proj, 2)
     rec["comp_n"] = len(comps)
