@@ -81,9 +81,9 @@ MARGIN_CEIL = 45.0
 MAX_STEP = 8.0              # max points moved per listing per run
 MAX_CHANGES = 120           # max listings changed per run
 MAX_BROWSE = 220            # Browse API lookups per run (~1s each)
-RECENT_SALE_DAYS = 3        # PriceYak's sales_days_back: a sale this recent means the base margin applies
-BASE_MARGIN = 26.0          # margin_ranges percent for items that sold recently (see pricer)
-FLOOR_MARGIN = 15.0         # sales_ranges[0] percent: every other listing sits here
+RECENT_SALE_DAYS = 14       # PriceYak's sales_days_back: a sale this recent means the base margin applies
+BASE_MARGIN = 26.0          # fallback only -- overwritten from the live pricer at run time
+FLOOR_MARGIN = 10.0         # fallback only -- overwritten from the live pricer at run time
 REVIEW_AFTER_DAYS = 7       # re-examine our own overrides this often
 CHUNK = 60                  # rows per model call
 # ------------------------------------------------------------------------------
@@ -323,12 +323,12 @@ Decide per listing, in this order:
              cur_margin + 8  if ratio <= 0.80          (we are far under the market; take it)
     A never-sold listing still qualifies for RAISE if it has watchers or ctr >= 2 with views >= 10.
   LOWER when the market sees it but does not buy AND a cut can reach the market:
-    impr >= 300 and views >= 5 and sold_31d = 0 and last_sale_d is null or > 3
+    impr >= 300 and views >= 5 and sold_31d = 0 and last_sale_d is null or > 14
     and 1.05 < ratio < 1.6 (comp_n >= 8)    -> target = cur_margin - 3
     (ratio >= 1.6 means cost-plus can never reach the market: HOLD, another process ends those)
   HOLD otherwise: conflicting signals, comp_n < 8, ratio null, or views < 5.
-Hard limits: never below 12 or above 45; never lower a listing that sold in the last 3 days.
-Do not invent facts: "recent sale" only if last_sale_d <= 3; "sells" only if sold_31d > 0 or orders > 0.
+Hard limits: never below 9 or above 45; never lower a listing that sold in the last 14 days.
+Do not invent facts: "recent sale" only if last_sale_d <= 14; "sells" only if sold_31d > 0 or orders > 0.
 Return STRICT JSON:
 {"decisions":[{"item_id":"...","action":"raise|lower|hold","target_margin_pct":number|null,"reason":"<12 words"}]}
 One decision per input row, same item_id; target_margin_pct is null only for hold."""
@@ -372,7 +372,7 @@ def guard(row, decision, floor):
     if row["impr"] == 0 and t < cur:
         return None, "no impressions: price is not the problem"
     if t < cur and row["last_sale_d"] is not None and row["last_sale_d"] <= RECENT_SALE_DAYS:
-        return None, "sold in last 3d: never cut"
+        return None, f"sold in last {RECENT_SALE_DAYS}d: never cut"
     if t < cur and row.get("ratio") is not None and row["ratio"] >= 1.6:
         return None, "ratio >= 1.6: unreachable market"
     if t > cur and row.get("ratio") is not None and row["ratio"] > 1.15:
@@ -445,6 +445,16 @@ def main():
     src_pricer = pricer["amazon"]
     live_floor = float((src_pricer.get("sales_ranges") or [{}])[0].get("margin_percent", 0.15)) * 100
     floor = max(MARGIN_FLOOR_ABS, live_floor - 3.0)
+    # A listing's CURRENT margin comes from the live pricer, never from constants:
+    # the floor was cut 15% -> 10% on 2026-09-19 and a stale constant made the
+    # first run "lower" listings to 12%, i.e. raise them.
+    global FLOOR_MARGIN, BASE_MARGIN
+    FLOOR_MARGIN = live_floor
+    ranges = src_pricer.get("margin_ranges") or []
+    if ranges:
+        BASE_MARGIN = float(ranges[-1].get("margin_percent", BASE_MARGIN / 100)) * 100
+    log.info("live pricer: floor %.0f%% (no sale in %sd), base %.0f%%; optimizer floor %.0f%%",
+             FLOOR_MARGIN, src_pricer.get("sales_days_back"), BASE_MARGIN, floor)
 
     items = get_active_listings(token)
     checked, moved = verify_previous(items, state, now)
