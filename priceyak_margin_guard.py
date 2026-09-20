@@ -14,9 +14,14 @@ Per sale:  net = amount_paid - amazon_cost - actual_ebay_fees
   * actual_ebay_fees : destination_fees (cents)    (real fees PriceYak recorded)
 Refunded orders and $0-revenue reshipments are skipped (not price problems).
 
-Trigger (money is being lost):
-  * >= MIN_LOSS_SALES individual sales with net < 0 in the window, OR
-  * total net over the window < 0
+Net is measured AFTER the promoted-listings ad fee too (effective rate from the
+latest automagical ads report; ~99% of listings are promoted), since PriceYak's
+destination_fees is the final value fee only.
+
+Trigger (money is being lost, or margins are too thin):
+  * >= MIN_LOSS_SALES individual sales with net (after ads) < 0 in the window, OR
+  * total net (after ads) over the window < 0, OR
+  * >= MIN_SALES_FOR_PCT sales and net after ads < MIN_NET_PCT of revenue
 On trigger, raise sales_ranges[0].margin_percent by STEP_POINTS for each source
 in SOURCES, capped at MAX_MARGIN_PCT, at most once per COOLDOWN_DAYS.
 
@@ -27,7 +32,10 @@ Usage:
 """
 
 import os
+import io
+import csv
 import sys
+import glob
 import json
 import argparse
 import logging
@@ -53,7 +61,45 @@ MIN_LOSS_SALES = 2        # this many money-losing sales triggers a raise
 STEP_POINTS = 3.0         # raise the floor by this many percentage points
 MAX_MARGIN_PCT = 30.0     # never push the floor above this
 COOLDOWN_DAYS = 3         # don't raise more than once per this many days
+MIN_NET_PCT = 8.0         # also raise when realized net AFTER ads falls under this % of revenue ...
+MIN_SALES_FOR_PCT = 3     # ... provided the window has at least this many sales (else too noisy)
+DEFAULT_AD_RATE = 0.07    # fallback promoted-listings ad rate when no fresh ads report is available
+AD_REPORT_MAX_AGE_D = 3
+DOWNLOADS = os.path.expanduser("~/Downloads")
 # --------------------------------------------------------------------------
+# ~99% of listings are promoted, so nearly every sale also pays the promoted-
+# listings ad fee (~7% in Sep 2026). PriceYak's destination_fees is the final
+# value fee only, so without this the guard overstates net by the ad rate and
+# can call a net-negative window "healthy".
+
+
+def _money(s):
+    try:
+        return float(str(s or "0").replace("$", "").replace(",", "").strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+def effective_ad_rate():
+    """Ad fees / promoted sales from the latest automagical ads report, as a fraction."""
+    files = []
+    for p in ("automagical_*ads_report*.csv", "*automagical*Listing*ads*report*.csv"):
+        files += glob.glob(os.path.join(DOWNLOADS, p))
+    if not files:
+        return DEFAULT_AD_RATE, "no ads report"
+    path = max(files, key=os.path.getmtime)
+    age_d = (datetime.now().timestamp() - os.path.getmtime(path)) / 86400.0
+    if age_d > AD_REPORT_MAX_AGE_D:
+        return DEFAULT_AD_RATE, f"ads report {age_d:.0f}d old"
+    lines = open(path, encoding="utf-8-sig", errors="ignore").read().split("\n")
+    hidx = next((i for i, ln in enumerate(lines) if "Ad fees" in ln), 0)
+    fees = sales = 0.0
+    for r in csv.DictReader(io.StringIO("\n".join(lines[hidx:]))):
+        fees += _money(r.get("Ad fees"))
+        sales += _money(r.get("Total Promoted Listings Sales"))
+    if sales <= 0 or fees <= 0:
+        return DEFAULT_AD_RATE, "ads report has no sales"
+    return fees / sales, os.path.basename(path)
 
 
 def load_state():
@@ -71,8 +117,9 @@ def save_state(state):
         json.dump(state, f, indent=2)
 
 
-def realized_sales(token, days):
-    """Realized net profit per sale over the last `days`."""
+def realized_sales(token, days, ad_rate=0.0):
+    """Realized net profit per sale over the last `days`. `net` is after the
+    final value fee; `net_ads` additionally subtracts ad_rate * revenue."""
     start_ts = int((datetime.now() - timedelta(days=days)).timestamp())
     orders = fetch_orders_until(token, start_ts)
     rows = []
@@ -88,8 +135,9 @@ def realized_sales(token, days):
         fees = o.get("destination_fees")
         fees = fees / 100.0 if fees else revenue * 0.13
         net = revenue - cost - fees
+        ad = revenue * ad_rate
         rows.append({"id": o.get("id"), "revenue": revenue, "cost": cost,
-                     "fees": fees, "net": net, "ts": o.get("created_time")})
+                     "fees": fees, "ad": ad, "net": net, "net_ads": net - ad, "ts": o.get("created_time")})
     return rows
 
 
@@ -122,34 +170,40 @@ def main():
     ap.add_argument("--notify-ok", action="store_true", help="Also push a notification when everything is healthy")
     args = ap.parse_args()
 
+    ad_rate, ad_src = effective_ad_rate()
     try:
         token = py_login()
-        rows = realized_sales(token, args.days)
+        rows = realized_sales(token, args.days, ad_rate)
     except Exception as e:
         log.error(f"Guard could not read PriceYak: {e}")
         notify.send("Margin guard FAILED", f"Could not read PriceYak sales: {e}", priority="high", tags="warning")
         sys.exit(1)
 
     n = len(rows)
-    total_net = sum(r["net"] for r in rows)
     total_rev = sum(r["revenue"] for r in rows)
-    losses = [r for r in rows if r["net"] < 0]
+    total_net = sum(r["net"] for r in rows)            # after final value fee
+    total_net_ads = sum(r["net_ads"] for r in rows)    # ... and after promoted-listings ad fee
+    losses = [r for r in rows if r["net_ads"] < 0]
     margin_pct = (total_net / total_rev * 100) if total_rev else 0.0
+    margin_ads_pct = (total_net_ads / total_rev * 100) if total_rev else 0.0
 
-    log.info(f"window {args.days}d: {n} sales, net ${total_net:.2f} on ${total_rev:.2f} "
-             f"({margin_pct:.1f}%), {len(losses)} loss sales")
+    log.info(f"window {args.days}d: {n} sales, net ${total_net:.2f} on ${total_rev:.2f} ({margin_pct:.1f}%); "
+             f"after {100*ad_rate:.1f}% ads ({ad_src}): ${total_net_ads:.2f} ({margin_ads_pct:.1f}%), "
+             f"{len(losses)} loss sales")
     for r in losses:
         log.info(f"  LOSS {r['id']}: rev ${r['revenue']:.2f} - cost ${r['cost']:.2f} "
-                 f"- fees ${r['fees']:.2f} = ${r['net']:.2f}")
+                 f"- fees ${r['fees']:.2f} - ads ${r['ad']:.2f} = ${r['net_ads']:.2f}")
 
-    losing_money = len(losses) >= MIN_LOSS_SALES or total_net < 0
-    summary = (f"{n} sales / {args.days}d: net ${total_net:.2f} ({margin_pct:.1f}%), "
-               f"{len(losses)} at a loss")
+    thin = n >= MIN_SALES_FOR_PCT and margin_ads_pct < MIN_NET_PCT
+    losing_money = len(losses) >= MIN_LOSS_SALES or total_net_ads < 0 or thin
+    summary = (f"{n} sales / {args.days}d: net ${total_net_ads:.2f} after ads ({margin_ads_pct:.1f}%; "
+               f"{margin_pct:.1f}% before), {len(losses)} at a loss"
+               + (f"; UNDER {MIN_NET_PCT:.0f}% floor" if thin else ""))
 
     if not losing_money:
         log.info("Healthy -- no action.")
         if args.notify_ok:
-            notify.send(f"Profitability {args.days}d: +{margin_pct:.0f}%", summary, tags="white_check_mark")
+            notify.send(f"Profitability {args.days}d: +{margin_ads_pct:.0f}% after ads", summary, tags="white_check_mark")
         return
 
     # We're losing money. Decide whether to raise (cooldown-gated).
