@@ -67,9 +67,25 @@ BROWSE_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
 EBAY_XML_URL = "https://api.ebay.com/ws/api.dll"
 
 MIN_VOTES = 5        # comparable listings that must share the winning leaf
-MIN_SHARE = 0.5      # winner's share of all voting comparables
+MIN_SHARE = 0.35     # winner's share of all voting comparables (with the model check; 0.5 without)
+MIN_SHARE_NO_LLM = 0.5
 BROWSE_LIMIT = 30
 RETRY_DAYS = 30      # don't retry a failed revise for this long
+MODEL = "gpt-4o"
+LLM_CHUNK = 40
+
+# The market vote alone has two failure modes a threshold can't separate: sibling
+# leaves splitting the vote (Canteens 40% vs Vacuum Flasks 23% -- either beats
+# "Other Fitness"), and search noise (a data-recovery drive "winning" Personal
+# Finance software at 45%). A model reading the title resolves both.
+LLM_POLICY = """You review proposed eBay category changes for a drop-shipping store's listings.
+For each row you get: item_id, title, current_category, proposed_category, votes (how many comparable
+eBay listings use the proposed leaf), total (comparables that voted), breakdown (top leaves and counts).
+Approve a move only when the proposed leaf is a correct, specific home for the product in the title
+(it is what a shopper would browse to find it). Reject when the proposal is a different product type,
+an accessory/related category, a media/software/collectibles leaf for a physical good, or when the
+title is ambiguous. A sibling leaf that also fits is still an approval (any correct leaf beats "Other").
+Return STRICT JSON: {"decisions":[{"item_id":"...","ok":true|false,"reason":"<10 words"}]}"""
 
 
 # ------------------------------------------------------------------ data
@@ -155,6 +171,30 @@ def market_category(ebay_token, listing, query):
     return cid, names.get(cid, ""), n, total, {names.get(k, k): v for k, v in votes.most_common(4)}
 
 
+def llm_confirm(rows):
+    """rows: list of dicts with item_id/title/current/proposed/votes/total/breakdown.
+    Returns {item_id: (ok, reason)}; on any failure returns {} (caller treats as unconfirmed)."""
+    out = {}
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=config.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY"))
+    except Exception as e:
+        log.warning("OpenAI unavailable (%s); no moves will be confirmed", e)
+        return out
+    for i in range(0, len(rows), LLM_CHUNK):
+        chunk = rows[i:i + LLM_CHUNK]
+        try:
+            resp = client.chat.completions.create(
+                model=MODEL, temperature=0.0, response_format={"type": "json_object"},
+                messages=[{"role": "system", "content": LLM_POLICY},
+                          {"role": "user", "content": json.dumps({"rows": chunk})}])
+            for d in (json.loads(resp.choices[0].message.content or "{}").get("decisions") or []):
+                out[str(d.get("item_id"))] = (bool(d.get("ok")), (d.get("reason") or "")[:80])
+        except Exception as e:
+            log.warning("model check failed for a chunk: %s", e)
+    return out
+
+
 def decide(ebay_token, listing):
     """Try brand+model first (exact product), then the title. Returns a dict or None."""
     brand = (listing.get("brand") or "").strip()
@@ -208,8 +248,10 @@ def main():
     ap.add_argument("--max", type=int, default=150, help="Max listings evaluated per run (Browse calls)")
     ap.add_argument("--item", help="Only this eBay item id")
     ap.add_argument("--no-push", action="store_true")
+    ap.add_argument("--no-llm", action="store_true", help="Skip the model check (then a 50%% share is required)")
     args = ap.parse_args()
     apply = args.apply and not args.dry_run
+    min_share = MIN_SHARE_NO_LLM if args.no_llm else MIN_SHARE
     os.makedirs(DATA_DIR, exist_ok=True)
 
     state = load_state()
@@ -246,54 +288,79 @@ def main():
     ebay_token = load_ebay_token()
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     report = os.path.join(DATA_DIR, f"category_fix_{ts}.csv")
-    fixed = weak = same = other = failed = 0
-    with open(report, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(["result", "item_id", "from_category", "to_category_id", "to_category", "votes", "total", "query", "title", "note"])
-        for l in cands:
-            iid = str(l.get("itemid"))
-            cur_id, cur_name = str(l.get("category") or ""), names.get(iid, "")
-            d = decide(ebay_token, l)
-            title = (l.get("title") or "")[:70]
-            if not d or d["votes"] < MIN_VOTES or d["share"] < MIN_SHARE:
-                weak += 1
-                state["skipped"][iid] = {"t": int(now), "why": "weak vote"}
-                w.writerow(["WEAK", iid, cur_name, d and d["cat_id"], d and d["cat_name"], d and d["votes"], d and d["total"],
-                            d and d["query"], title, json.dumps(d["breakdown"]) if d else ""])
+    fixed = weak = same = other = failed = rejected = 0
+    fh = open(report, "w", newline="", encoding="utf-8")
+    w = csv.writer(fh)
+    w.writerow(["result", "item_id", "from_category", "to_category_id", "to_category", "votes", "total", "query", "title", "note"])
+
+    # Phase 1: market vote
+    proposals = []
+    for l in cands:
+        iid = str(l.get("itemid"))
+        cur_id, cur_name = str(l.get("category") or ""), names.get(iid, "")
+        d = decide(ebay_token, l)
+        title = (l.get("title") or "")[:70]
+        if not d or d["votes"] < MIN_VOTES or d["share"] < min_share:
+            weak += 1
+            state["skipped"][iid] = {"t": int(now), "why": "weak vote"}
+            w.writerow(["WEAK", iid, cur_name, d and d["cat_id"], d and d["cat_name"], d and d["votes"], d and d["total"],
+                        d and d["query"], title, json.dumps(d["breakdown"]) if d else ""])
+            continue
+        if d["cat_id"] == cur_id:
+            same += 1
+            state["skipped"][iid] = {"t": int(now), "why": "already there"}
+            w.writerow(["SAME", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, ""])
+            continue
+        if d["cat_name"].lower().startswith("other"):
+            other += 1
+            state["skipped"][iid] = {"t": int(now), "why": "market also uses Other"}
+            w.writerow(["OTHER", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, ""])
+            continue
+        proposals.append((l, iid, cur_name, d, title))
+
+    # Phase 2: model sanity check on every proposed move
+    verdicts = {}
+    if proposals and not args.no_llm:
+        verdicts = llm_confirm([{"item_id": iid, "title": title, "current_category": cur_name,
+                                 "proposed_category": d["cat_name"], "votes": d["votes"], "total": d["total"],
+                                 "breakdown": d["breakdown"]} for _, iid, cur_name, d, title in proposals])
+        log.info("model check: %d proposals, %d approved", len(proposals), sum(1 for v in verdicts.values() if v[0]))
+
+    # Phase 3: apply
+    for l, iid, cur_name, d, title in proposals:
+        if not args.no_llm:
+            ok, why = verdicts.get(iid, (False, "no verdict"))
+            if not ok:
+                rejected += 1
+                state["skipped"][iid] = {"t": int(now), "why": "model rejected: " + why}
+                w.writerow(["REJECTED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, why])
+                print(f"  [model no] {iid}: '{cur_name}' -> '{d['cat_name']}' ({d['votes']}/{d['total']})  {title[:45]} :: {why}")
                 continue
-            if d["cat_id"] == cur_id:
-                same += 1
-                state["skipped"][iid] = {"t": int(now), "why": "already there"}
-                w.writerow(["SAME", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, ""])
-                continue
-            if d["cat_name"].lower().startswith("other"):
-                other += 1
-                state["skipped"][iid] = {"t": int(now), "why": "market also uses Other"}
-                w.writerow(["OTHER", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, ""])
-                continue
-            line = f"{iid}: '{cur_name}' -> '{d['cat_name']}' ({d['votes']}/{d['total']} votes)  {title[:50]}"
-            if not apply:
-                fixed += 1
-                print("  [DRY] " + line)
-                w.writerow(["WOULD_FIX", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, ""])
-                continue
-            ack, msgs = revise_category(iid, d["cat_id"], ebay_token)
-            if ack in ("Success", "Warning"):
-                fixed += 1
-                state["fixed"][iid] = {"t": int(now), "from": cur_name, "to": d["cat_name"], "to_id": d["cat_id"]}
-                print("  FIXED " + line)
-                w.writerow(["FIXED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, "; ".join(msgs)[:150]])
-            else:
-                failed += 1
-                state["failed"][iid] = {"t": int(now), "why": "; ".join(msgs)[:200], "to_id": d["cat_id"]}
-                print("  FAILED " + line + " :: " + "; ".join(msgs)[:120])
-                w.writerow(["FAILED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, "; ".join(msgs)[:200]])
-            time.sleep(0.3)
-    save_state(state)   # skips/failures are remembered even on dry runs; fixes only happen with --apply
+        line = f"{iid}: '{cur_name}' -> '{d['cat_name']}' ({d['votes']}/{d['total']} votes)  {title[:50]}"
+        if not apply:
+            fixed += 1
+            print("  [DRY] " + line)
+            w.writerow(["WOULD_FIX", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, ""])
+            continue
+        ack, msgs = revise_category(iid, d["cat_id"], ebay_token)
+        if ack in ("Success", "Warning"):
+            fixed += 1
+            state["fixed"][iid] = {"t": int(now), "from": cur_name, "to": d["cat_name"], "to_id": d["cat_id"]}
+            print("  FIXED " + line)
+            w.writerow(["FIXED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, "; ".join(msgs)[:150]])
+        else:
+            failed += 1
+            state["failed"][iid] = {"t": int(now), "why": "; ".join(msgs)[:200], "to_id": d["cat_id"]}
+            print("  FAILED " + line + " :: " + "; ".join(msgs)[:120])
+            w.writerow(["FAILED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, "; ".join(msgs)[:200]])
+        time.sleep(0.3)
+    fh.close()
+    if apply:
+        save_state(state)   # dry runs leave no memory; applied runs remember fixes/failures/skips
 
     verb = "fixed" if apply else "would fix"
-    summary = (f"{verb} {fixed} | weak vote {weak} | already right {same} | market also 'Other' {other} | failed {failed} "
-               f"| {n_other} listings still in 'Other ...'")
+    summary = (f"{verb} {fixed} | model rejected {rejected} | weak vote {weak} | already right {same} | "
+               f"market also 'Other' {other} | failed {failed} | {n_other} listings still in 'Other ...'")
     log.info("category fix: " + summary)
     log.info("Report -> %s", report)
     print("=" * 64 + f"\nCATEGORY FIX {'(DRY RUN) ' if not apply else ''}{summary}\n" + "=" * 64)
