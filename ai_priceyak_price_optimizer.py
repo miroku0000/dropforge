@@ -220,7 +220,9 @@ def verify_previous(items, state, now):
     by_id = {str(i.get("itemid")): i for i in items}
     checked = moved = 0
     for iid, ov in list(state["overrides"].items()):
-        if ov.get("verified") or (now - ov.get("set_on", now)) < 20 * 3600:
+        # PriceYak revises on its own cycle: ~60% of the store had repriced 36h after
+        # the 2026-09-19 floor cut. Give an override 48h before judging it.
+        if ov.get("verified") or (now - ov.get("set_on", now)) < 48 * 3600:
             continue
         it = by_id.get(iid)
         if not it:
