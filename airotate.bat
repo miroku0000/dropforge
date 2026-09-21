@@ -62,6 +62,17 @@ if errorlevel 1 (
     echo [WARNING] Antique-category fix had issues, continuing...
 )
 
+REM Step 0-CAT2: Recategorize listings sitting in eBay "Other ..." catch-alls
+REM (~30%% of the store) using the market as the oracle: the leaf category that
+REM >=5 comparable Browse results agree on (>=50%% share). ReviseFixedPriceItem
+REM + ConditionID. 150/day -> the backlog clears in about a week.
+echo/
+echo [STEP 0-CAT2] Recategorizing 'Other ...' listings by market vote...
+python ai_ebay_fix_categories.py --apply --max 150
+if errorlevel 1 (
+    echo [WARNING] Category fix had issues, continuing...
+)
+
 REM Step 0-CAP: Reclaim eBay $-limit headroom by ending high-value SLOW-MOVERS.
 REM Store is bound by the ~$484,882 total-listed-value cap; expensive items that
 REM don't sell are dead weight. Frees cap so the day's scrape (bounded by MAX_PRICE)
