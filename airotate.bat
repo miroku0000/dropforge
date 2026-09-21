@@ -340,6 +340,17 @@ if errorlevel 1 (
     echo [WARNING] Selective quantity had issues, continuing...
 )
 
+REM PAUSE_SCRAPE=1 (set by check_limits.py when eBay $ headroom is inside the
+REM reserve) skips every step that ADDS listings. With ~$0 of headroom PriceYak
+REM cannot raise ANY price -- not even to pass through an Amazon cost increase --
+REM so new listings must wait until the culls have freed real room.
+if "%PAUSE_SCRAPE%"=="1" (
+    echo/
+    echo [STEP 3b] SKIPPED: PAUSE_SCRAPE=1 -- eBay $ headroom is inside the reserve
+    echo [STEP 4] SKIPPED: PAUSE_SCRAPE=1 -- eBay $ headroom is inside the reserve
+    goto after_listing
+)
+
 REM Step 3b: Relist proven sellers (ASINs that sold before but aren't listed)
 echo/
 echo [STEP 3b] Relisting proven sellers...
@@ -358,6 +369,8 @@ call scrapeandlist_batch.bat --min-price %MIN_PRICE% --max-price %MAX_PRICE% --m
 if errorlevel 1 (
     echo [WARNING] Scraping had issues, continuing...
 )
+
+:after_listing
 
 rem REM Step 5: Wait before processing
 rem echo/

@@ -37,22 +37,27 @@ log = logging.getLogger(__name__)
 
 CONFIG = "listing_config.bat"
 STATE = "listing_state.json"
-KNOBS = ("PLAN_LIMIT", "MAX_LISTINGS", "MAX_URLS", "RELIST_MAX", "DELETE_MAX", "MIN_PRICE", "MAX_PRICE")
+KNOBS = ("PLAN_LIMIT", "MAX_LISTINGS", "MAX_URLS", "RELIST_MAX", "DELETE_MAX", "MIN_PRICE", "MAX_PRICE", "PAUSE_SCRAPE")
 # Knobs this controller never tunes but MUST carry through a rewrite. A knob
 # missing from KNOBS used to be silently dropped by write_config(), which left
 # airotate passing an empty --max-price and crashed the scrape step (Sep 2026).
-KNOB_DEFAULTS = {"MAX_PRICE": 150}
+KNOB_DEFAULTS = {"MAX_PRICE": 150, "PAUSE_SCRAPE": 0}
 KNOB_COMMENTS = {
     "MAX_PRICE": ["REM Upper price bound for new scraping. Store is bound by eBay's ~$484,882 total-",
                   "REM listed-value limit, so cheaper items = more listings under the same cap.",
                   "REM $150 keeps new inventory in the cap-efficient band (~$97 avg fills the 5000 plan)."],
+    "PAUSE_SCRAPE": ["REM 1 = airotate skips relist + scrape (set automatically while eBay $ headroom is",
+                     "REM inside the reserve; PriceYak cannot raise any price without headroom)."],
 }
 PLAN_BUFFER = 20   # keep the target this far under the PriceYak plan ceiling
 URLS_MIN, URLS_MAX = 200, 3000
 EBAY_QTY_FLOOR, EBAY_AMT_FLOOR = 800, 5000   # throttle below these monthly remainders
-RESERVE_AMOUNT = 1000   # keep >= this much eBay $ headroom untouched so PriceYak can still
+RESERVE_AMOUNT = 3000   # keep >= this much eBay $ headroom untouched so PriceYak can still
                         # revise prices UPWARD (an upward revise needs room under the selling
                         # limit); our own listing/growth automation must never consume it.
+                        # $1,000 proved too thin: 2026-09-21 headroom hit $7.93 and every
+                        # upward revise (cost pass-through, optimizer raises) was blocked.
+RESUME_AMOUNT = 2 * RESERVE_AMOUNT   # un-pause listing only once real room exists again
 # $-cap sizing of the scrape. The store is bound by eBay's total-listed-value
 # limit, not by the listing count, so MAX_URLS must never exceed what the
 # usable $ headroom can actually absorb. Observed yields (airotate logs, Sep 2026):
@@ -165,8 +170,10 @@ def main():
         new["MAX_URLS"] = _clamp(cfg["MAX_URLS"] * 0.7, URLS_MIN, URLS_MAX)
     elif amt_rem is not None and amt_rem <= RESERVE_AMOUNT:  # into the reserve -> stop listing
         new["MAX_URLS"] = URLS_MIN
+        new["PAUSE_SCRAPE"] = 1
         actions.append(f"eBay $ headroom ${amt_rem:,.0f} <= ${RESERVE_AMOUNT} reserve -> "
-                       "halting new listings (holding reserve for price increases)")
+                       "PAUSE_SCRAPE=1: airotate skips relist + scrape until headroom recovers "
+                       f"(> ${RESUME_AMOUNT:,})")
     elif qty_rem is not None and (qty_rem < EBAY_QTY_FLOOR or usable_amt < EBAY_AMT_FLOOR):
         new["MAX_URLS"] = _clamp(cfg["MAX_URLS"] * 0.5, URLS_MIN, URLS_MAX)
         actions.append("eBay monthly headroom low -> throttling scrape")
@@ -184,6 +191,10 @@ def main():
                 and (usable_amt is None or usable_amt > EBAY_AMT_FLOOR) and target < ceiling):
             new["MAX_LISTINGS"] = min(target + 300, ceiling)
             actions.append(f"store pinned; raising target to {new['MAX_LISTINGS']} (plan ceiling {ceiling})")
+
+    if amt_rem is not None and int(cfg.get("PAUSE_SCRAPE", 0) or 0) == 1 and amt_rem > RESUME_AMOUNT:
+        new["PAUSE_SCRAPE"] = 0
+        actions.append(f"eBay $ headroom ${amt_rem:,.0f} > ${RESUME_AMOUNT:,} -> PAUSE_SCRAPE=0: listing resumes")
 
     # $-cap bound: however large the count gap, only list what the usable $
     # headroom can hold. avg new-listing price ~ midpoint of the scrape band.
@@ -222,8 +233,13 @@ def main():
     body = "\n".join(lines)
     print("=" * 60 + "\n" + body + "\n" + "=" * 60)
     prio = "high" if active > target else "default"
+    title = "listing check"
+    if amt_rem is not None and amt_rem <= RESERVE_AMOUNT:
+        # Not a volume problem, a pricing one: PriceYak cannot raise ANY price
+        # (cost pass-through, optimizer raises) until headroom exists again.
+        prio, title = "urgent", f"eBay $ headroom ${amt_rem:,.0f}: PriceYak cannot raise prices"
     if not args.dry_run:
-        send("listing check", body, priority=prio, tags="bar_chart")
+        send(title, body, priority=prio, tags="bar_chart" if prio != "urgent" else "rotating_light")
 
 
 if __name__ == "__main__":

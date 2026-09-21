@@ -85,6 +85,7 @@ RECENT_SALE_DAYS = 14       # PriceYak's sales_days_back: a sale this recent mea
 BASE_MARGIN = 26.0          # fallback only -- overwritten from the live pricer at run time
 FLOOR_MARGIN = 10.0         # fallback only -- overwritten from the live pricer at run time
 REVIEW_AFTER_DAYS = 7       # re-examine our own overrides this often
+MIN_HEADROOM_FOR_RAISE = 2000.0   # eBay $ headroom below which raises are pointless (upward revise fails)
 CHUNK = 60                  # rows per model call
 # ------------------------------------------------------------------------------
 
@@ -215,11 +216,14 @@ def current_margin(it, state, now):
 
 
 # ----------------------------------------------------------------- verification of earlier overrides
-def verify_previous(items, state, now):
-    """Did yesterday's overrides move prices the way we expected? Returns (checked, moved)."""
+def verify_previous(items, state, now, raises_blocked=False):
+    """Did yesterday's overrides move prices the way we expected? Returns (checked, moved).
+    While eBay headroom blocks upward revises, 'up' overrides are not evidence either way."""
     by_id = {str(i.get("itemid")): i for i in items}
     checked = moved = 0
     for iid, ov in list(state["overrides"].items()):
+        if raises_blocked and ov.get("expect") == "up" and not ov.get("verified"):
+            continue
         # PriceYak revises on its own cycle: ~60% of the store had repriced 36h after
         # the 2026-09-19 floor cut. Give an override 48h before judging it.
         if ov.get("verified") or (now - ov.get("set_on", now)) < 48 * 3600:
@@ -458,8 +462,19 @@ def main():
     log.info("live pricer: floor %.0f%% (no sale in %sd), base %.0f%%; optimizer floor %.0f%%",
              FLOOR_MARGIN, src_pricer.get("sales_days_back"), BASE_MARGIN, floor)
 
+    # eBay $ headroom gates RAISES: with no room under the selling limit PriceYak
+    # cannot apply an upward revise at all (2026-09-21: $7.93 left, nothing moved).
+    headroom = None
+    try:
+        from ebay_limits import get_limits
+        headroom = get_limits()[1]
+        log.info("eBay $ headroom: $%.2f", headroom)
+    except Exception as e:
+        log.warning("eBay headroom unavailable (%s); raises allowed", e)
+    raises_blocked = headroom is not None and headroom < MIN_HEADROOM_FOR_RAISE
+
     items = get_active_listings(token)
-    checked, moved = verify_previous(items, state, now)
+    checked, moved = verify_previous(items, state, now, raises_blocked)
     mechanism_dead = checked >= 10 and moved == 0
     if mechanism_dead:
         log.error("override_pricer does not seem to move prices (%d checked, 0 moved). Not applying.", checked)
@@ -480,6 +495,8 @@ def main():
     for r in rows:
         d = decisions.get(r["item_id"], {})
         t, why = guard(r, d, floor)
+        if t is not None and t > r["cur_margin"] and raises_blocked:
+            t, why = None, f"raise blocked: eBay $ headroom ${headroom:,.0f} < ${MIN_HEADROOM_FOR_RAISE:,}"
         r["model_target"] = d.get("target_margin_pct")
         r["model_reason"] = (d.get("reason") or "")[:80]
         r["outcome"] = "planned" if t is not None else why

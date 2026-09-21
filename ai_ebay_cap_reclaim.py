@@ -53,6 +53,7 @@ TRAFFIC_GLOB = os.path.join(os.path.expanduser("~"), "Downloads", "eBay-Listings
 TRAFFIC_MAX_AGE_DAYS = 3      # ignore a stale report (Step 0a downloads a fresh one daily)
 TRAFFIC_MIN_WINDOW_DAYS = 28  # "zero clicks" only means something over a full month
 ZERO_CLICK_MIN_AGE_DAYS = 45  # listing must be this old (listed before the window opened)
+AGGRESSIVE_BELOW = 3000       # eBay $ headroom under which the cull bars drop (see should_cull)
 BULK_DELIST_URL = "https://www.priceyak.com/v0/account/{}/listings/bulk_delist".format(config.PY_ACCOUNT_ID)
 
 
@@ -152,7 +153,9 @@ def zero_click(it, now, traffic):
     return None
 
 
-def should_cull(it, now):
+def should_cull(it, now, aggressive=False):
+    """aggressive=True (eBay $ headroom inside the reserve): lower price/age bars so
+    the store frees room fast enough for PriceYak to raise prices again."""
     price = (it.get("price") or 0) / 100.0
     qty = it.get("quantity") or 0
     if qty <= 0 or price <= 0:
@@ -163,12 +166,15 @@ def should_cull(it, now):
     age_d = (now - (it.get("created_time") or now)) / 86400.0
     views = it.get("view_count") or 0
     watchers = it.get("watch_count") or 0
-    if price >= 150 and age_d > 60:
-        return "A: >=$150, 0 sales, >60d"
-    if price >= 300 and age_d > 30:
-        return "B: >=$300, 0 sales, >30d"
-    if price >= 200 and age_d > 45 and views < 25 and watchers == 0:
-        return "C: >=$200, 0 sales, >45d, cold"
+    a_price, a_age = (100, 45) if aggressive else (150, 60)
+    b_price, b_age = (200, 21) if aggressive else (300, 30)
+    c_price, c_age = (120, 30) if aggressive else (200, 45)
+    if price >= a_price and age_d > a_age:
+        return f"A: >=${a_price}, 0 sales, >{a_age}d"
+    if price >= b_price and age_d > b_age:
+        return f"B: >=${b_price}, 0 sales, >{b_age}d"
+    if price >= c_price and age_d > c_age and views < 25 and watchers == 0:
+        return f"C: >=${c_price}, 0 sales, >{c_age}d, cold"
     return None
 
 
@@ -181,8 +187,22 @@ def main():
                     help="Cap zero-click (rule D) listings ended per run, priciest first (default 150). "
                          "Paced so the freed cap roughly matches what one day's scrape can refill.")
     ap.add_argument("--no-zero-click", action="store_true", help="Disable rule D")
+    ap.add_argument("--aggressive", action="store_true",
+                    help="Lower the price/age bars (auto-enabled while eBay $ headroom < $%d)" % AGGRESSIVE_BELOW)
     args = ap.parse_args()
     os.makedirs(DATA_DIR, exist_ok=True)
+
+    aggressive = args.aggressive
+    if not aggressive:
+        try:
+            from ebay_limits import get_limits
+            headroom = get_limits()[1]
+            aggressive = headroom < AGGRESSIVE_BELOW
+            log.info("eBay $ headroom $%.0f -> %s mode", headroom, "AGGRESSIVE" if aggressive else "normal")
+        except Exception as e:
+            log.warning("eBay headroom unavailable (%s); normal mode", e)
+    if aggressive:
+        args.max_zero_click = max(args.max_zero_click, 300)
 
     token = py_login()
     items = get_active_listings(token)
@@ -195,7 +215,7 @@ def main():
     for it in items:
         price = (it.get("price") or 0) / 100.0
         title = (it.get("title") or "")[:55]
-        reason = should_cull(it, now)
+        reason = should_cull(it, now, aggressive)
         if reason:
             cull.append((str(it.get("itemid")), price, reason, title))
             continue
