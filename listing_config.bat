@@ -13,4 +13,4 @@ REM $150 keeps new inventory in the cap-efficient band (~$97 avg fills the 5000 
 set MAX_PRICE=150
 REM 1 = airotate skips relist + scrape (set automatically while eBay $ headroom is
 REM inside the reserve; PriceYak cannot raise any price without headroom).
-set PAUSE_SCRAPE=1
+set PAUSE_SCRAPE=0

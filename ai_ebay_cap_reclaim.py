@@ -54,6 +54,9 @@ TRAFFIC_MAX_AGE_DAYS = 3      # ignore a stale report (Step 0a downloads a fresh
 TRAFFIC_MIN_WINDOW_DAYS = 28  # "zero clicks" only means something over a full month
 ZERO_CLICK_MIN_AGE_DAYS = 45  # listing must be this old (listed before the window opened)
 AGGRESSIVE_BELOW = 3000       # eBay $ headroom under which the cull bars drop (see should_cull)
+TARGET_HEADROOM = 8000        # ...and in that mode, end only enough to get back to this much room.
+                              # (2026-09-21 the first aggressive run freed $38k -- far more than
+                              # pricing needs; the user wants listings kept, not space.)
 BULK_DELIST_URL = "https://www.priceyak.com/v0/account/{}/listings/bulk_delist".format(config.PY_ACCOUNT_ID)
 
 
@@ -192,17 +195,20 @@ def main():
     args = ap.parse_args()
     os.makedirs(DATA_DIR, exist_ok=True)
 
-    aggressive = args.aggressive
-    if not aggressive:
-        try:
-            from ebay_limits import get_limits
-            headroom = get_limits()[1]
-            aggressive = headroom < AGGRESSIVE_BELOW
-            log.info("eBay $ headroom $%.0f -> %s mode", headroom, "AGGRESSIVE" if aggressive else "normal")
-        except Exception as e:
-            log.warning("eBay headroom unavailable (%s); normal mode", e)
-    if aggressive:
-        args.max_zero_click = max(args.max_zero_click, 300)
+    aggressive, headroom = args.aggressive, None
+    try:
+        from ebay_limits import get_limits
+        headroom = get_limits()[1]
+        aggressive = aggressive or headroom < AGGRESSIVE_BELOW
+        log.info("eBay $ headroom $%.0f -> %s mode", headroom, "AGGRESSIVE" if aggressive else "normal")
+    except Exception as e:
+        log.warning("eBay headroom unavailable (%s); %s mode", e, "AGGRESSIVE" if aggressive else "normal")
+    # In aggressive mode the extra (lower-bar) candidates are only ended until the
+    # store is back at TARGET_HEADROOM; the normal rules A-C and D still apply fully.
+    budget = None
+    if aggressive and headroom is not None:
+        budget = max(0.0, TARGET_HEADROOM - headroom)
+        log.info("aggressive budget: free at most $%.0f (target headroom $%d)", budget, TARGET_HEADROOM)
 
     token = py_login()
     items = get_active_listings(token)
@@ -211,14 +217,19 @@ def main():
 
     traffic = {} if args.no_zero_click else load_traffic()[0]
 
-    cull, zc = [], []
+    cull, zc, extra = [], [], []
     for it in items:
         price = (it.get("price") or 0) / 100.0
         title = (it.get("title") or "")[:55]
-        reason = should_cull(it, now, aggressive)
+        reason = should_cull(it, now, False)
         if reason:
             cull.append((str(it.get("itemid")), price, reason, title))
             continue
+        if aggressive:
+            reason = should_cull(it, now, True)
+            if reason:
+                extra.append((str(it.get("itemid")), price, reason + " [aggressive]", title))
+                continue
         reason = zero_click(it, now, traffic) if traffic else None
         if reason:
             zc.append((str(it.get("itemid")), price, reason, title))
@@ -228,6 +239,17 @@ def main():
         log.info("zero-click candidates: %d ($%s of cap); ending at most %d this run",
                  len(zc), "{:,.0f}".format(sum(p for _, p, _, _ in zc)), args.max_zero_click)
     cull += zc[: args.max_zero_click]
+    if extra and budget is not None:
+        extra.sort(key=lambda x: -x[1])
+        already = sum(p for _, p, _, _ in cull)
+        take, run = [], already
+        for row in extra:
+            if run >= budget:
+                break
+            take.append(row); run += row[1]
+        log.info("aggressive: %d lower-bar candidates ($%s); taking %d to reach the $%d target",
+                 len(extra), "{:,.0f}".format(sum(p for _, p, _, _ in extra)), len(take), TARGET_HEADROOM)
+        cull += take
     freed = sum(p for _, p, _, _ in cull)
 
     log.info(f"Active: {len(items)} listings, ${total_cap:,.0f} cap used. Cull candidates: "
