@@ -219,24 +219,123 @@ def decide(ebay_token, listing):
 
 
 # ------------------------------------------------------------------ eBay revise
-def revise_category(item_id, category_id, ebay_token):
+def _xml(s):
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def revise_category(item_id, category_id, ebay_token, specifics=None, site_id="0"):
+    """ReviseFixedPriceItem: new PrimaryCategory + ConditionID, optionally adding
+    ItemSpecifics the new leaf requires. site_id "100" = eBay Motors (Parts &
+    Accessories leaves are rejected as 'not valid' on site 0)."""
+    spec_xml = ""
+    if specifics:
+        spec_xml = "<ItemSpecifics>" + "".join(
+            f"<NameValueList><Name>{_xml(n)}</Name><Value>{_xml(v)}</Value></NameValueList>"
+            for n, v in specifics.items() if v) + "</ItemSpecifics>"
     body = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<ReviseFixedPriceItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
         "<Item><ItemID>{iid}</ItemID>"
         "<PrimaryCategory><CategoryID>{cat}</CategoryID></PrimaryCategory>"
-        "<ConditionID>1000</ConditionID>"
+        "<ConditionID>1000</ConditionID>{spec}"
         "</Item></ReviseFixedPriceItemRequest>"
-    ).format(iid=item_id, cat=category_id)
+    ).format(iid=item_id, cat=category_id, spec=spec_xml)
     headers = {
-        "X-EBAY-API-CALL-NAME": "ReviseFixedPriceItem", "X-EBAY-API-SITEID": "0",
+        "X-EBAY-API-CALL-NAME": "ReviseFixedPriceItem", "X-EBAY-API-SITEID": site_id,
         "X-EBAY-API-COMPATIBILITY-LEVEL": "967", "X-EBAY-API-IAF-TOKEN": ebay_token,
         "Content-Type": "text/xml",
     }
     r = requests.post(EBAY_XML_URL, data=body.encode("utf-8"), headers=headers, timeout=60)
-    ack = (re.findall(r"<Ack>(.*?)</Ack>", r.text) or ["Unknown"])[0]
-    msgs = re.findall(r"<LongMessage>(.*?)</LongMessage>", r.text) or re.findall(r"<ShortMessage>(.*?)</ShortMessage>", r.text)
+    txt = r.content.decode("utf-8", "ignore")      # r.text mis-decodes eBay's UTF-8 as latin-1
+    ack = (re.findall(r"<Ack>(.*?)</Ack>", txt) or ["Unknown"])[0]
+    msgs = re.findall(r"<LongMessage>(.*?)</LongMessage>", txt) or re.findall(r"<ShortMessage>(.*?)</ShortMessage>", txt)
+    # eBay pads these messages with non-breaking spaces ("Color\xa0is missing") -- normalise
+    msgs = [re.sub(r"[\xa0  ]", " ", m).replace("&apos;", "'") for m in msgs]
     return ack, msgs
+
+
+MISSING_RE = re.compile(r"The item specific\W*(.+?)\W*is missing", re.I)
+
+
+def get_item_specifics(item_id, ebay_token):
+    """(current ItemSpecifics, plain-text description) of a listing via GetItem. The
+    specifics are needed because ItemSpecifics in a Revise REPLACES the whole set --
+    sending only the new one wipes Brand/MPN/UPC. The description gives the model
+    values the title lacks (Color, dimensions, material)."""
+    body = ('<?xml version="1.0" encoding="utf-8"?><GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+            f"<ItemID>{item_id}</ItemID><DetailLevel>ReturnAll</DetailLevel>"
+            "<IncludeItemSpecifics>true</IncludeItemSpecifics></GetItemRequest>")
+    r = requests.post(EBAY_XML_URL, data=body.encode("utf-8"), timeout=60, headers={
+        "X-EBAY-API-CALL-NAME": "GetItem", "X-EBAY-API-SITEID": "0", "X-EBAY-API-COMPATIBILITY-LEVEL": "967",
+        "X-EBAY-API-IAF-TOKEN": ebay_token, "Content-Type": "text/xml"})
+    out = {}
+    txt = r.content.decode("utf-8", "ignore")
+    for name, block in re.findall(r"<NameValueList><Name>(.*?)</Name>(.*?)</NameValueList>", txt, re.S):
+        vals = re.findall(r"<Value>(.*?)</Value>", block)
+        if vals:
+            out[name.replace("&amp;", "&")] = vals[0].replace("&amp;", "&")
+    desc = ""
+    m = re.search(r"<Description>(.*?)</Description>", txt, re.S)
+    if m:
+        import html as _html
+        desc = _html.unescape(m.group(1))
+        desc = re.sub(r"<[^>]+>", " ", desc)
+        desc = re.sub(r"\s+", " ", desc).strip()[:2500]
+    return out, desc
+
+
+def llm_specifics(title, names, description=""):
+    """Ask the model for the values of required item specifics from the title (and
+    the listing description when available). Returns {name: value} for the values
+    it is confident about only."""
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=config.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY"))
+        resp = client.chat.completions.create(
+            model=MODEL, temperature=0.0, response_format={"type": "json_object"},
+            messages=[{"role": "system", "content":
+                       "Extract eBay item-specific values from a product title and description. For each requested name "
+                       "give the value exactly as a seller would enter it (e.g. Volume '32 fl oz', Material 'Microfiber', "
+                       "Item Length '12 in', Color 'Black', Handedness 'Right-Handed', Playable Media Format 'DVD', "
+                       "Size '70 x 38 in', Golf Club Type 'Complete Set'). If neither the title nor the description states it "
+                       "and it cannot be inferred with confidence, use null -- never guess. "
+                       'Return STRICT JSON: {"values":{"<name>":"<value>|null"}}'},
+                      {"role": "user", "content": json.dumps({"title": title, "description": description[:2500], "names": names})}])
+        vals = json.loads(resp.choices[0].message.content or "{}").get("values") or {}
+        return {n: str(v).strip() for n, v in vals.items() if v and n in names}
+    except Exception as e:
+        log.warning("specifics extraction failed: %s", e)
+        return {}
+
+
+def apply_with_recovery(iid, cat_id, title, ebay_token):
+    """Revise; on 'category not valid' retry on the eBay Motors site; on 'item specific X is
+    missing' extract X from the title and retry (up to 3 rounds). Returns (ack, msgs, note)."""
+    site, specifics, notes, added, desc = "0", None, [], {}, ""
+    for _ in range(8):
+        ack, msgs = revise_category(iid, cat_id, ebay_token, specifics, site)
+        if ack in ("Success", "Warning"):
+            return ack, msgs, "; ".join(notes)
+        text = "; ".join(msgs)
+        if "category is not valid" in text.lower():
+            if site == "0":
+                site = "100"; notes.append("retried on eBay Motors site")
+                continue
+            return ack, msgs, "eBay Motors leaf: an ebay.com listing cannot be revised into it (needs relist)"
+        missing = [m for m in MISSING_RE.findall(text) if m not in added]
+        if missing:
+            if specifics is None:                       # first time: start from the live set
+                specifics, desc = get_item_specifics(iid, ebay_token)
+                notes.append(f"kept {len(specifics)} existing specifics")
+            got = llm_specifics(title, missing, desc)
+            if not got:
+                return ack, msgs, "could not infer " + ", ".join(missing) + " from the title"
+            specifics.update(got)
+            added.update(got)
+            notes.append("added " + ", ".join(f"{k}={v}" for k, v in got.items()))
+            continue
+        return ack, msgs, "; ".join(notes)
+    return ack, msgs, "; ".join(notes) + "; gave up after retries"
 
 
 # ------------------------------------------------------------------ main
@@ -249,6 +348,7 @@ def main():
     ap.add_argument("--item", help="Only this eBay item id")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-llm", action="store_true", help="Skip the model check (then a 50%% share is required)")
+    ap.add_argument("--retry-failed", action="store_true", help="Re-attempt listings whose last revise failed")
     args = ap.parse_args()
     apply = args.apply and not args.dry_run
     min_share = MIN_SHARE_NO_LLM if args.no_llm else MIN_SHARE
@@ -271,6 +371,11 @@ def main():
         if iid in state["fixed"]:
             continue
         f = state["failed"].get(iid)
+        if args.retry_failed:
+            if not f:
+                continue
+            cands.append(l)
+            continue
         if f and now - f.get("t", 0) < RETRY_DAYS * 86400:
             continue
         s = state["skipped"].get(iid)
@@ -342,17 +447,18 @@ def main():
             print("  [DRY] " + line)
             w.writerow(["WOULD_FIX", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, ""])
             continue
-        ack, msgs = revise_category(iid, d["cat_id"], ebay_token)
+        ack, msgs, note = apply_with_recovery(iid, d["cat_id"], l.get("title") or "", ebay_token)
         if ack in ("Success", "Warning"):
             fixed += 1
-            state["fixed"][iid] = {"t": int(now), "from": cur_name, "to": d["cat_name"], "to_id": d["cat_id"]}
-            print("  FIXED " + line)
-            w.writerow(["FIXED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, "; ".join(msgs)[:150]])
+            state["fixed"][iid] = {"t": int(now), "from": cur_name, "to": d["cat_name"], "to_id": d["cat_id"], "note": note}
+            state["failed"].pop(iid, None)
+            print("  FIXED " + line + (f"  [{note}]" if note else ""))
+            w.writerow(["FIXED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, note[:150]])
         else:
             failed += 1
-            state["failed"][iid] = {"t": int(now), "why": "; ".join(msgs)[:200], "to_id": d["cat_id"]}
-            print("  FAILED " + line + " :: " + "; ".join(msgs)[:120])
-            w.writerow(["FAILED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, "; ".join(msgs)[:200]])
+            state["failed"][iid] = {"t": int(now), "why": "; ".join(msgs)[:200], "to_id": d["cat_id"], "to": d["cat_name"], "note": note}
+            print("  FAILED " + line + " :: " + "; ".join(msgs)[:120] + (f"  [{note}]" if note else ""))
+            w.writerow(["FAILED", iid, cur_name, d["cat_id"], d["cat_name"], d["votes"], d["total"], d["query"], title, (note + " | " + "; ".join(msgs))[:300]])
         time.sleep(0.3)
     fh.close()
     if apply:
