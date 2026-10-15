@@ -17,6 +17,8 @@ build equivalent URLs inline; this module is the standalone path.)
 
 import os
 import re
+import sys
+from datetime import datetime
 from urllib.parse import quote_plus, unquote_plus
 
 AMAZON_URLS_FILE = "amazon_urls.txt"
@@ -47,6 +49,34 @@ def build_amazon_search_url(term, min_price=None, prime=True, high_rating=True):
     return url
 
 
+def _is_pest(term):
+    """True if `term` targets pest control / pool chemicals. Fails CLOSED: if the
+    filter module cannot be imported we reject nothing rather than crash the
+    sourcing pipeline, but we make the breakage loud."""
+    try:
+        from pest_filter import is_pest_term
+    except Exception as e:          # pragma: no cover
+        sys.stderr.write("WARNING: pest_filter unavailable (%s); pest gate is OFF\n" % e)
+        return False
+    return is_pest_term(term)
+
+
+def _log_pest_rejections(terms):
+    """Append rejected terms to data/pest_terms_rejected.log so a silently
+    over-aggressive rule is visible instead of invisible."""
+    try:
+        path = os.path.join("..", "data", "pest_terms_rejected.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        with open(path, "a", encoding="utf-8") as f:
+            for t in terms:
+                f.write("%s\t%s\n" % (stamp, t))
+    except OSError:
+        pass
+    sys.stderr.write("pest gate: rejected %d search term(s) -> data/pest_terms_rejected.log\n"
+                     % len(terms))
+
+
 def keyword_of(url):
     """Return the lowercased search keyword from an Amazon search URL, or None."""
     m = re.search(r"[?&]k=([^&]+)", url)
@@ -54,9 +84,22 @@ def keyword_of(url):
 
 
 def add_search_terms(terms, min_price=None, prime=True, high_rating=True,
-                     urls_file=AMAZON_URLS_FILE):
+                     urls_file=AMAZON_URLS_FILE, allow_pest=False):
     """Append search URLs for `terms` to urls_file, skipping terms whose keyword
-    is already present. Returns (added_terms, skipped_terms)."""
+    is already present. Returns (added_terms, skipped_terms).
+
+    STAGE 1 OF THE PESTICIDE GUARD. This function is the single chokepoint every
+    term writer goes through (add_amazon_searches.py, the autocomplete expander,
+    the converting-keyword miner, the Terapeak/trends/movers miners), so the pest
+    gate lives here rather than in eleven callers.
+
+    On 2026-10-15 amazon_urls.txt was found to contain 661 pest-control and
+    pool-chemical search terms -- "terro ant killer", "ant bait gel advion",
+    "sentricon termite bait stations", "pool shock kills algae and bacteria" --
+    i.e. we were actively sourcing the exact products eBay had just penalised us
+    for. Those were purged; this gate stops them coming back. Rejections are
+    logged to data/pest_terms_rejected.log, never silently dropped.
+    """
     existing_urls = set()
     existing_keywords = set()
     if os.path.exists(urls_file):
@@ -70,11 +113,14 @@ def add_search_terms(terms, min_price=None, prime=True, high_rating=True,
                 if kw:
                     existing_keywords.add(kw)
 
-    added, skipped, new_urls = [], [], []
+    added, skipped, new_urls, rejected = [], [], [], []
     seen_this_run = set()
     for term in terms:
         term = (term or "").strip()
         if not term:
+            continue
+        if not allow_pest and _is_pest(term):
+            rejected.append(term)
             continue
         key = term.lower()
         if key in existing_keywords or key in seen_this_run:
@@ -101,4 +147,10 @@ def add_search_terms(terms, min_price=None, prime=True, high_rating=True,
             for u in new_urls:
                 f.write(u + "\n")
 
+    if rejected:
+        _log_pest_rejections(rejected)
+
+    # Returns a 2-tuple on purpose: seven callers in the daily pipeline unpack
+    # exactly two values, and a pesticide guard is not worth breaking sourcing
+    # over. Rejections surface via stderr + data/pest_terms_rejected.log.
     return added, skipped

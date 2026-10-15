@@ -13,6 +13,12 @@ Drops an ASIN when it is:
                    Populated by harvest_rejected_asins.py from /requests history.
   - duplicate    : already an ACTIVE PriceYak listing (live dedup; needs token).
   - dup_in_batch : repeated within the same submit call.
+  - pest_asin    : on data/pest_asins.txt -- a known pesticide / pool-chemical
+                   ASIN. Separate from blacklist.txt so the pesticide ledger
+                   survives independently of PriceYak blacklist syncs, and so
+                   "why was this dropped" stays answerable. See pest_filter.py.
+  - pest_title   : the supplied title is a pest-control product (only checked
+                   when the caller passes `titles`).
 
 Fail-closed on the local lists (always applied); fail-open on the live duplicate
 dedup (if the active-listing fetch fails, a duplicate just wastes one attempt --
@@ -34,6 +40,15 @@ log = logging.getLogger(__name__)
 DATA_DIR = os.path.join("..", "data")
 BLACKLIST_FILE = os.path.join(DATA_DIR, "blacklist.txt")
 REJECTED_FILE = os.path.join(DATA_DIR, "rejected_asins.txt")
+# STAGE 2 OF THE PESTICIDE GUARD: every ASIN ever identified as a pesticide or
+# pool-sanitising chemical, appended by ai_ebay_pest_sweep.py. Exact match only.
+#
+# This is deliberately NOT "ASIN pattern matching". ASIN prefixes encode Amazon's
+# registration era, not product type -- measured 2026-10-15, the four violation
+# ASINs' prefixes (B008/B01L/B0GH/B0CY) are shared by 14/5/41/9 legitimate active
+# listings respectively, so any prefix rule would block real inventory and still
+# miss most pesticides. An exact-match ledger is the only ASIN signal that works.
+PEST_ASIN_FILE = os.path.join(DATA_DIR, "pest_asins.txt")
 ACCOUNT_ID = config.PY_ACCOUNT_ID
 
 _active_cache = None  # memoized set of active-listing ASINs (UPPERCASE), per process
@@ -52,7 +67,10 @@ def _load_set(path):
         with open(path, "r", encoding="utf-8") as f:
             for ln in f:
                 a = ln.strip().upper()
-                if a:
+                # Skip blank lines and '#' comments -- pest_asins.txt is annotated
+                # with the violation dates each ASIN came from, and counting those
+                # headers as ASINs made the loaded totals misleading.
+                if a and not a.startswith("#"):
                     s.add(a)
     return s
 
@@ -63,6 +81,10 @@ def load_blacklist():
 
 def load_rejected():
     return _load_set(REJECTED_FILE)
+
+
+def load_pest_asins():
+    return _load_set(PEST_ASIN_FILE)
 
 
 def active_asins(token, force=False):
@@ -96,13 +118,22 @@ def active_asins(token, force=False):
     return _active_cache
 
 
-def filter_asins(asins, token=None, use_active=True):
-    """Return (kept, dropped) where dropped = {reason: [asins]}. Order preserved."""
+def filter_asins(asins, token=None, use_active=True, titles=None):
+    """Return (kept, dropped) where dropped = {reason: [asins]}. Order preserved.
+
+    `titles` is an optional {asin: title} map. Neither production caller has
+    titles at submit time (both pass bare ASIN lists), so the pest *title* check
+    only fires for callers that can supply them; bare-ASIN submissions are
+    covered by the pest-ASIN ledger here and by the daily Stage 3 sweep.
+    """
     bl = load_blacklist()
     rej = load_rejected()
+    pest = load_pest_asins()
+    titles = titles or {}
     act = active_asins(token) if (use_active and token) else set()
     kept, seen = [], set()
-    dropped = {"blacklisted": [], "known_reject": [], "duplicate": [], "dup_in_batch": []}
+    dropped = {"blacklisted": [], "known_reject": [], "duplicate": [], "dup_in_batch": [],
+               "pest_asin": [], "pest_title": []}
     for a in asins:
         if not a:
             continue
@@ -113,6 +144,10 @@ def filter_asins(asins, token=None, use_active=True):
         seen.add(u)
         if u in bl:
             dropped["blacklisted"].append(a)
+        elif u in pest:
+            dropped["pest_asin"].append(a)
+        elif titles.get(a) and _is_pest_title(titles[a]):
+            dropped["pest_title"].append(a)
         elif u in rej:
             dropped["known_reject"].append(a)
         elif u in act:
@@ -122,9 +157,19 @@ def filter_asins(asins, token=None, use_active=True):
     return kept, dropped
 
 
-def clean(asins, token=None, use_active=True, label=""):
+def _is_pest_title(title):
+    """Pest-title check that never breaks sourcing if the filter module is absent."""
+    try:
+        from pest_filter import is_pest_title
+    except Exception as e:          # pragma: no cover
+        log.warning("pest_filter unavailable (%s); pest title gate is OFF", e)
+        return False
+    return is_pest_title(title)
+
+
+def clean(asins, token=None, use_active=True, label="", titles=None):
     """Filter `asins`, log a one-line summary, and return the kept list."""
-    kept, dropped = filter_asins(asins, token=token, use_active=use_active)
+    kept, dropped = filter_asins(asins, token=token, use_active=use_active, titles=titles)
     n_drop = sum(len(v) for v in dropped.values())
     if n_drop:
         summary = ", ".join("{} {}".format(len(v), k) for k, v in dropped.items() if v)

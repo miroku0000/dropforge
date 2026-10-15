@@ -41,6 +41,23 @@ if errorlevel 1 (
     echo [WARNING] Blacklist sweep had issues, continuing...
 )
 
+REM Step 0-PEST: Stage 3 of the pesticide guard -- the safety net.
+REM The account is on a FINAL WARNING for pesticide listings, and our pipeline
+REM cannot see Amazon product data before listing (the scrape queue carries only
+REM ASIN + source URL), so the first chance to inspect what we actually listed is
+REM after it is live. Checks each listing created in the last 3 days on title +
+REM the `Type` item specific, then ends and blacklists any pesticide found.
+REM Runs FIRST among the eBay-API steps so it gets the GetItem quota before the
+REM category fixer (Step 0-CAT2) and the video pass can spend it.
+echo/
+echo [STEP 0-PEST] Pesticide slip-through sweep (last 3 days)...
+python ai_ebay_pest_sweep.py --days 3 --apply
+if errorlevel 2 (
+    echo [WARNING] Pest sweep was quota-truncated and checked NOTHING - not an all-clear.
+) else if errorlevel 1 (
+    echo [WARNING] Pest sweep had issues, continuing...
+)
+
 REM Step 0-UNSUP: Blacklist ASINs behind "item_not_supported" order failures.
 REM Amazon will never fulfill these, so retrying is useless -- add the ASIN to
 REM the blacklist, sync the scrape filter, and end the live listing so it stops
