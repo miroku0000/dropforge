@@ -19,6 +19,10 @@ Drops an ASIN when it is:
                    "why was this dropped" stays answerable. See pest_filter.py.
   - pest_title   : the supplied title is a pest-control product (only checked
                    when the caller passes `titles`).
+  - overpriced   : on data/overpriced_asins.txt -- the weekly price cull already
+                   ended this ASIN's listing for sitting far above the eBay
+                   market having never sold. Relisting it just burns another
+                   create_batch slot and more $-cap on a known loser.
 
 Fail-closed on the local lists (always applied); fail-open on the live duplicate
 dedup (if the active-listing fetch fails, a duplicate just wastes one attempt --
@@ -49,6 +53,18 @@ REJECTED_FILE = os.path.join(DATA_DIR, "rejected_asins.txt")
 # listings respectively, so any prefix rule would block real inventory and still
 # miss most pesticides. An exact-match ledger is the only ASIN signal that works.
 PEST_ASIN_FILE = os.path.join(DATA_DIR, "pest_asins.txt")
+# ASINs whose listing was ended by the weekly price cull for sitting far above
+# the eBay market while never selling (ai_ebay_price_competitiveness --end-above,
+# airotate Step 0-PRICE). Without this the loop never closed: the cull ended the
+# listing, the next scrape found the same ASIN on the same Amazon browse page,
+# and we paid another create_batch slot and another chunk of the $-cap to relist
+# something already proven unsellable at our price.
+#
+# Kept in its own ledger rather than folded into rejected_asins.txt for the same
+# reason pest_asins.txt is separate: that file means "PriceYak rejected this for
+# a permanent reason", this one means "we listed it fine, it just cannot
+# compete" -- and "why was this dropped" stays answerable.
+OVERPRICED_FILE = os.path.join(DATA_DIR, "overpriced_asins.txt")
 ACCOUNT_ID = config.PY_ACCOUNT_ID
 
 _active_cache = None  # memoized set of active-listing ASINs (UPPERCASE), per process
@@ -85,6 +101,10 @@ def load_rejected():
 
 def load_pest_asins():
     return _load_set(PEST_ASIN_FILE)
+
+
+def load_overpriced():
+    return _load_set(OVERPRICED_FILE)
 
 
 def active_asins(token, force=False):
@@ -129,11 +149,12 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
     bl = load_blacklist()
     rej = load_rejected()
     pest = load_pest_asins()
+    overpriced = load_overpriced()
     titles = titles or {}
     act = active_asins(token) if (use_active and token) else set()
     kept, seen = [], set()
     dropped = {"blacklisted": [], "known_reject": [], "duplicate": [], "dup_in_batch": [],
-               "pest_asin": [], "pest_title": []}
+               "pest_asin": [], "pest_title": [], "overpriced": []}
     for a in asins:
         if not a:
             continue
@@ -150,6 +171,8 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
             dropped["pest_title"].append(a)
         elif u in rej:
             dropped["known_reject"].append(a)
+        elif u in overpriced:
+            dropped["overpriced"].append(a)
         elif u in act:
             dropped["duplicate"].append(a)
         else:

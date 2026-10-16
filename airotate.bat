@@ -14,6 +14,18 @@ call listing_config.bat
 REM Snapshot active-listing count so the mid-day check can measure net growth
 python check_limits.py --snapshot
 
+REM Step 0-ALERT: Are the alert channels actually alive? Every other step's
+REM warning, and every revenue-critical alert (send-offers, order funding,
+REM return deadlines), is delivered by notify.py. ntfy is a free tier that
+REM 429s once its daily quota is hit, and that failure is invisible until the
+REM alert that mattered never arrives. Exits 1 when only one channel works.
+echo/
+echo [STEP 0-ALERT] Checking notification channel health...
+python notify.py --selftest
+if errorlevel 1 (
+    echo [WARNING] Alerting is degraded - see the channel table above
+)
+
 REM Step 0: Refresh eBay OAuth token (no browser needed)
 echo [STEP 0] Refreshing eBay OAuth token...
 python ai_ebay_refresh_oauth_token.py

@@ -182,8 +182,90 @@ def _ascii(s):
     return (s or "").encode("ascii", "ignore").decode("ascii") or "notification"
 
 
+def channel_status():
+    """Probe every channel and report health, without sending an alert.
+
+    Exists because a silently single-channel setup is the dangerous state: ntfy
+    is a free tier with a daily quota that 429s once hit (seen 2026-09-26/27),
+    and the email "floor" under it only exists while the Gmail app password is
+    valid. Both failures are invisible until the alert that mattered vanishes.
+
+    Returns [(channel, configured, ok, detail)].
+    """
+    cfg = _config()
+    out = []
+
+    topic = os.environ.get("NTFY_TOPIC") or cfg.get("ntfy_topic")
+    if not topic:
+        out.append(("ntfy", False, False, "no ntfy_topic set"))
+    else:
+        server = cfg.get("ntfy_server", DEFAULT_NTFY_SERVER).rstrip("/")
+        url = topic if topic.startswith("http") else f"{server}/{topic}"
+        try:
+            r = requests.post(url, data=b"channel self-test",
+                              headers={"Title": "notify self-test", "Priority": "min"}, timeout=15)
+            out.append(("ntfy", True, r.status_code < 300,
+                        "HTTP %s%s" % (r.status_code,
+                                       " (quota exhausted)" if r.status_code == 429 else "")))
+        except Exception as e:
+            out.append(("ntfy", True, False, str(e)[:80]))
+
+    tok, chat = cfg.get("telegram_token"), cfg.get("telegram_chat_id")
+    if not (tok and chat):
+        out.append(("telegram", False, False, "no telegram_token/telegram_chat_id set"))
+    else:
+        try:
+            r = requests.get(f"https://api.telegram.org/bot{tok}/getMe", timeout=15)
+            out.append(("telegram", True, r.status_code < 300, f"getMe HTTP {r.status_code}"))
+        except Exception as e:
+            out.append(("telegram", True, False, str(e)[:80]))
+
+    try:
+        import config as _c
+        addr = getattr(_c, "GMAIL_ADDRESS", "") or ""
+        pw = getattr(_c, "GMAIL_APP_PASSWORD", "") or ""
+    except Exception:
+        addr = pw = ""
+    if not (addr and pw):
+        out.append(("email", False, False, "GMAIL_ADDRESS/GMAIL_APP_PASSWORD not set"))
+    else:
+        try:
+            import ssl as _ssl, smtplib as _smtp
+            sv = _smtp.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
+                                context=_ssl.create_default_context())
+            sv.login(addr, pw.replace(" ", ""))
+            sv.quit()
+            out.append(("email", True, True, "SMTP login OK"))
+        except Exception as e:
+            out.append(("email", True, False, f"{type(e).__name__}: {str(e)[:70]}"))
+    return out
+
+
+def _selftest():
+    rows = channel_status()
+    print("notification channel health")
+    print("-" * 64)
+    for name, configured, ok, detail in rows:
+        mark = "OK  " if ok else ("FAIL" if configured else "--  ")
+        print(f"  [{mark}] {name:9s} {detail}")
+    healthy = [r[0] for r in rows if r[2]]
+    print("-" * 64)
+    print(f"{len(healthy)} of {len(rows)} channel(s) healthy: {', '.join(healthy) or 'NONE'}")
+    if not healthy:
+        print("CRITICAL: no channel can deliver. Every alert is going nowhere.")
+        return 2
+    if len(healthy) < 2:
+        print("WARNING: single point of failure -- if this channel dies, alerts vanish silently.")
+        print("         Add a Telegram bot (telegram_token / telegram_chat_id in "
+              + CONFIG_FILE + ") or fix the Gmail app password.")
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
     import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
     t = sys.argv[1] if len(sys.argv) > 1 else "test"
     m = sys.argv[2] if len(sys.argv) > 2 else "notify.py test message"
     print("delivered to a push channel:" , send(t, m))

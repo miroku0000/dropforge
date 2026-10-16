@@ -29,6 +29,10 @@ Usage:
 are >= R x the median comparable offer AND undercut by >= 90% of >= 8 competitors
 AND have never sold. A never-sold listing 50% above almost every comparable
 offer is dead $-cap whatever the title-match quality.
+
+Culled ASINs are appended to data/overpriced_asins.txt, which listing_prefilter
+reads so the next scrape cycle does not relist the same loser. Ending alone
+never stopped it coming back.
 """
 
 import os
@@ -62,6 +66,28 @@ DATA_DIR = os.path.join("d:\\", "zikprocessor", "data")
 BROWSE_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
 STOP = set("the a an for with and or of to in on new set pcs pack piece pieces size "
            "large small medium men women mens womens inch oz lb ct count".split())
+
+
+OVERPRICED_FILE = os.path.join("..", "data", "overpriced_asins.txt")
+
+
+def remember_overpriced(asins):
+    """Append culled ASINs to the overpriced ledger, deduped. Returns how many
+    were new. Uppercase to match the scrapers (the prefilter compares upper)."""
+    asins = {str(a).strip().upper() for a in asins if a}
+    if not asins:
+        return 0
+    have = set()
+    if os.path.exists(OVERPRICED_FILE):
+        with open(OVERPRICED_FILE, "r", encoding="utf-8") as f:
+            have = {l.strip().upper() for l in f if l.strip()}
+    new = sorted(asins - have)
+    if new:
+        os.makedirs(os.path.dirname(OVERPRICED_FILE), exist_ok=True)
+        with open(OVERPRICED_FILE, "a", encoding="utf-8") as f:
+            for a in new:
+                f.write(a + chr(10))
+    return len(new)
 
 
 def get_active_listings(token):
@@ -165,7 +191,8 @@ def main():
         undercuts.append(undercut)
         age_d = (time.time() - (it.get("created_time") or time.time())) / 86400.0
         rows.append((it.get("itemid"), our, med, min(comps), len(comps), undercut, ratio,
-                     html.unescape(it.get("title") or "")[:60], (it.get("order_count") or 0), age_d))
+                     html.unescape(it.get("title") or "")[:60], (it.get("order_count") or 0), age_d,
+                     it.get("seller_sku") or (it.get("product") or {}).get("product_id")))
 
     if assessed == 0:
         log.warning("Could not assess any listing (no competitor matches). Try a larger sample.")
@@ -203,11 +230,11 @@ def main():
     with open(report, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["item_id", "our_price", "median_comp", "min_comp", "n_comp", "undercut_frac", "ratio", "title", "orders", "age_days"])
-        for iid, our, med, mn, n, uc, ratio, title, orders, age_d in rows:
+        for iid, our, med, mn, n, uc, ratio, title, orders, age_d, asin in rows:
             w.writerow([iid, "%.2f" % our, "%.2f" % med, "%.2f" % mn, n, "%.2f" % uc, "%.2f" % ratio, title, orders, "%.0f" % age_d])
     log.info("Report -> %s", report)
     print("Worst 8 (most above market):")
-    for iid, our, med, mn, n, uc, ratio, title, orders, age_d in rows[:8]:
+    for iid, our, med, mn, n, uc, ratio, title, orders, age_d, asin in rows[:8]:
         print("  ${:7.2f} vs med ${:7.2f} ({:+.0f}%)  {} comps  {}".format(our, med, 100 * (ratio - 1), n, title))
 
     ended = 0
@@ -218,7 +245,7 @@ def main():
                    and r[9] > args.end_min_age][: args.max_end]
         log.info("end-above %.2fx: %d listing(s) qualify (>=%d comps, >=%.0f%% undercut, never sold, >%dd old)",
                  args.end_above, len(victims), args.end_min_comp, 100 * args.end_min_undercut, args.end_min_age)
-        for iid, our, med, mn, n, uc, ratio, title, orders, age_d in victims:
+        for iid, our, med, mn, n, uc, ratio, title, orders, age_d, asin in victims:
             print("  {} ${:7.2f} vs med ${:7.2f} ({:.1f}x, {} comps, {:.0f}% cheaper)  {}".format(
                 "[DRY] would end" if args.dry_run else "ending", our, med, ratio, n, 100 * uc, title))
         if victims and not args.dry_run:
@@ -229,6 +256,13 @@ def main():
             )
             log.info("bulk_delist %d overpriced listing(s) -> HTTP %s: %s", len(victims), r.status_code, r.text[:200])
             ended = len(victims) if r.status_code < 300 else 0
+            if ended:
+                # Close the loop. Ending the listing alone never stopped the
+                # relist: the next scrape finds the same ASIN on the same browse
+                # page and pays for it again. listing_prefilter reads this file
+                # and drops them as `overpriced`.
+                banned = remember_overpriced(v[10] for v in victims)
+                log.info("overpriced ledger: +%d ASIN(s) -> %s", banned, OVERPRICED_FILE)
 
     if not args.no_push:
         notify_send(
