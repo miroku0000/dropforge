@@ -3,6 +3,7 @@
 # ============================================================
 credentials.txt
 credentials_backup_*.txt
+credentials.txt.*
 crawlbase_creds.txt
 oldtoken.txt
 *_creds.txt

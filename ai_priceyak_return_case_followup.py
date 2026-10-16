@@ -38,6 +38,7 @@ Usage:
 
 import argparse
 import logging
+import os
 import re
 import smtplib
 import ssl
@@ -138,6 +139,46 @@ def gmail_creds():
                     k, v = line.split("=", 1)
                     creds[k.strip().lower()] = v.strip()
     return creds.get("gmail_address"), creds.get("gmail_app_password")
+
+
+# Emails SMTP refused are written here so the text is never lost. Mirrors
+# notify.py's logs/undelivered_notifications.txt. There is deliberately NO
+# auto-resend of this file: a failed send also leaves the order comment
+# un-stamped, so the next run rebuilds and retries that case by itself, and
+# replaying the file too would email support twice about the same order.
+UNSENT_EMAIL_FILE = os.path.join("logs", "unsent_support_emails.txt")
+
+
+def queue_unsent_email(subject, body, err):
+    """Append an email that could not be sent. Returns True if it was stored."""
+    try:
+        os.makedirs(os.path.dirname(UNSENT_EMAIL_FILE), exist_ok=True)
+        with open(UNSENT_EMAIL_FILE, "a", encoding="utf-8") as f:
+            f.write(f"===== {datetime.now():%Y-%m-%d %H:%M} -> {SUPPORT_EMAIL} "
+                    f"(send failed: {err}) =====\n"
+                    f"Subject: {subject}\n\n{body}\n\n")
+        return True
+    except OSError as e:
+        log.warning(f"could not queue unsent support email: {e}")
+        return False
+
+
+def unsent_email_backlog():
+    """How many queued-but-never-sent support emails are sitting in the file."""
+    try:
+        with open(UNSENT_EMAIL_FILE, encoding="utf-8") as f:
+            return sum(1 for line in f if line.startswith("===== "))
+    except OSError:
+        return 0
+
+
+def push(title, message):
+    """Best-effort phone/desktop alert. notify.py is optional, so never fatal."""
+    try:
+        import notify
+        notify.send(title, message, priority="high", tags="warning")
+    except Exception as e:
+        log.warning(f"could not push alert: {e}")
 
 
 def send_support_email(addr, app_pw, subject, body):
@@ -391,14 +432,19 @@ def main():
                 acted += 1
             elif "blocked" in detail and email_on:
                 # PriceYak won't reopen -> email support instead, then stamp.
+                subject, ebody = build_email(info, who, posted_s)
                 try:
-                    subject, ebody = build_email(info, who, posted_s)
                     send_support_email(g_addr, g_pw, subject, ebody)
                     code = set_comment(token, oid, f"emailed refund {datestr}")
                     log.info(f"        reopen blocked -> EMAILED {SUPPORT_EMAIL} + stamped (PUT {code}).")
                     emailed += 1
                 except Exception as e:
-                    log.error(f"        reopen blocked AND email failed: {e}; comment left empty.")
+                    # Keep the drafted email: SMTP is the flakiest link in this path
+                    # (a revoked Gmail app password looks exactly like a dead port),
+                    # and until now the log line was the only record it ever existed.
+                    stored = queue_unsent_email(subject, ebody, e)
+                    log.error(f"        reopen blocked AND email failed: {e}; comment left empty"
+                              f"{'; draft queued to ' + UNSENT_EMAIL_FILE if stored else ''}.")
                     blocked.append((oid, who, action, f"email failed: {e}", info["url"]))
             else:
                 log.warning(f"        NOT messaged ({detail}); comment left empty.")
@@ -417,6 +463,15 @@ def main():
             log.warning(f"{len(blocked)} case(s) could NOT be handled (left un-stamped):")
             for oid, who, action, detail, url in blocked:
                 log.warning(f"    {oid} {who} [{action}] -- {detail}  {url}")
+            if not dry:
+                # This used to end in the log file only, where nobody reads it.
+                queued = unsent_email_backlog()
+                body = "\n".join(f"{oid} {who} [{action}] -- {detail}"
+                                 for oid, who, action, detail, _u in blocked[:10])
+                if queued:
+                    body += (f"\n\n{queued} drafted support email(s) are queued "
+                             f"unsent in {UNSENT_EMAIL_FILE}.")
+                push(f"PriceYak returns: {len(blocked)} case(s) not followed up", body)
         ctx.close()
 
 

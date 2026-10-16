@@ -58,6 +58,54 @@ if errorlevel 2 (
     echo [WARNING] Pest sweep had issues, continuing...
 )
 
+REM Step 0-ALT: Rescue the PAID eBay orders behind "item_not_supported" failures.
+REM Step 0-UNSUP (next) blacklists the ASIN and ends the listing, which stops the
+REM bleeding but does nothing for the order already paid for -- today that ends in
+REM a seller cancellation (the 2026-09-06 B0BYYQNFZ9 case sat 9 days, then was
+REM cancelled OUT_OF_STOCK_OR_CANNOT_FULFIL). This finds the same item at another
+REM retailer, computes landed cost vs eBay net proceeds and delivery vs the date
+REM promised to the buyer, and writes an order ticket to data\alt_orders\.
+REM DRY RUN ONLY -- it buys nothing and refuses --live. Runs before 0-UNSUP so the
+REM case is worked while the listing is still live.
+echo/
+echo [STEP 0-ALT] Sourcing alternates for item_not_supported orders (dry run)...
+python ai_alt_source_fulfillment.py --scan 300 --max-age-days 7 --max-cases 5
+if errorlevel 1 (
+    echo [WARNING] Alt-source pass had issues, continuing...
+)
+
+REM Step 0-ALT-B: For alt-source orders YOU placed and marked PLACED in
+REM data\alt_orders\, find the retailer's shipment email over Gmail IMAP and push
+REM the tracking into eBay (Sell Fulfillment) + a cost note onto the PriceYak
+REM order. Dry run until --live is added -- prints the exact calls it would make.
+echo/
+echo [STEP 0-ALT-B] Syncing alt-source order tracking (dry run)...
+python ai_alt_order_tracking_sync.py
+if errorlevel 1 (
+    echo [WARNING] Alt-source tracking sync had issues, continuing...
+)
+
+REM Step 0-ALT-S: Delivery-speed recovery for "max_delivery_days_exceeded".
+REM PriceYak refused because the source's quoted ETA blew this order's
+REM retry_settings.sscf.handling_days_max. The item IS buyable, just slow, so the
+REM ASIN is NEVER blacklisted (0-UNSUP filters on item_not_supported alone).
+REM Measured over 1200 orders: 11 cases, 8 self-healed on PriceYak's own retry.
+REM So the ladder is re-quote -> wait -> source for SPEED (delivery first, cost
+REM second, expedited shipping costed in) -> auto-ship a <=3d / >=$15 overrun
+REM rather than cancel -> escalate the rest to Randy.
+REM
+REM Substitute orders are DRY RUN (the script refuses --live). ONE action is
+REM LIVE: --retrigger re-places the ORIGINAL order at the ORIGINAL source and
+REM price when the re-quote shows the ETA back inside that order's own window.
+REM Randy approved that 2026-09-23 and it is ON by default; --max-retrigger caps
+REM it and every decision is logged. Pass --no-retrigger to go back to reporting.
+echo/
+echo [STEP 0-ALT-S] Delivery-speed recovery for blown delivery windows...
+python ai_alt_speed_recovery.py --scan 300 --max-age-days 7 --max-cases 5 --max-retrigger 5
+if errorlevel 1 (
+    echo [WARNING] Alt-speed recovery had issues, continuing...
+)
+
 REM Step 0-UNSUP: Blacklist ASINs behind "item_not_supported" order failures.
 REM Amazon will never fulfill these, so retrying is useless -- add the ASIN to
 REM the blacklist, sync the scrape filter, and end the live listing so it stops
@@ -174,6 +222,19 @@ if errorlevel 1 (
     echo [WARNING] Return-case resolution check had issues, continuing...
 )
 
+REM Step 0-RET-E: Repeat-return kill signal. A listing returned >=2 times AND
+REM at a rate >=34%% of units sold is a defect generator -- end it and blacklist
+REM the ASIN so the lister never picks it back up. Rate-based on purpose: at
+REM ~10 sales/month, 2 returns on 2 sold is fatal, 2 on 40 is normal. The
+REM blacklist write happens before the delist, and a failed blacklist aborts
+REM the run -- a delisted-but-unbanned ASIN would just get relisted.
+echo/
+echo [STEP 0-RET-E] Killing repeat-return listings (end + blacklist ASIN)...
+python ai_ebay_return_offenders.py --live
+if errorlevel 1 (
+    echo [WARNING] Return-offender kill had issues, continuing...
+)
+
 REM Step 0-ORD: Monitor PriceYak orders. Failed orders -> if insufficient funds,
 REM alert to ADD MONEY; if another reason, flag for RETRY (cancelled/locked are
 REM skipped). Also flags stuck orders with no tracking >24h. Alert-only here;
@@ -202,16 +263,23 @@ if errorlevel 1 (
     echo [WARNING] Listings traffic report download had issues, continuing...
 )
 
-REM Step 0-AIPRICE: AI per-listing margin tuning. Uses the traffic report just
-REM downloaded + eBay Browse comparables; GPT-4o picks a target margin per
-REM candidate; code-side guardrails (floor/ceiling/step/count) then write
-REM PriceYak override_pricer. Verifies yesterday's overrides moved prices and
-REM pauses itself (urgent alert) if they did not.
+REM Step 0-AIPRICE: AI pricing-RULE tuning. Uses the traffic report just
+REM downloaded + realized net profit per sale (after eBay fees AND ad fees);
+REM GPT-4o proposes the account-level margin schedule (pricer.sales_ranges) and
+REM code-side guardrails clamp every number before it is written. Backs up the
+REM pricer first, reads it back to confirm the write landed, and judges the
+REM change after 48h -- auto-reverting if net/day fell.
+REM
+REM This REPLACED ai_priceyak_price_optimizer.py on 2026-09-23. That script
+REM steered per-listing `override_pricer`, which PriceYak accepts and stores but
+REM never acts on: 17 listings held an override for up to 79h, force_revise
+REM stayed pending on every in-stock one, and no price ever moved. The account
+REM pricer is the write path that actually works.
 echo/
-echo [STEP 0-AIPRICE] AI price optimization (per-listing margins)...
-python ai_priceyak_price_optimizer.py --apply
+echo [STEP 0-AIPRICE] AI pricing rules (account margin schedule)...
+python ai_priceyak_pricing_rules.py --apply
 if errorlevel 1 (
-    echo [WARNING] AI price optimization had issues, continuing...
+    echo [WARNING] AI pricing rules had issues, continuing...
 )
 
 REM Step 0c: Download eBay Ads Report (Automagical)
@@ -453,6 +521,24 @@ if errorlevel 1 (
     echo [WARNING] OpenAI optimization had issues
 )
 echo "test_ebay_utils using openai is complete"
+
+REM Step 8b: Attach Amazon product video to listings, 100/day.
+REM Extract the PDP video (raw HTML -- Crawlbase's structured scraper misses it),
+REM remux HLS->MP4, upload via the Media API on apim.ebay.com, then attach with an
+REM in-place ReviseFixedPriceItem (no end/relist, so it costs no listing cap).
+REM Priority: clicks-but-no-sales first, then high-impression no-click, then the rest.
+REM ~70%% of ASINs have a usable video; the rest are logged skipped and never retried.
+REM A random 20%% of video-eligible listings are held back as a no-video CONTROL arm so
+REM impression lift is measurable against the baseline in data/video_experiment_baseline.json.
+REM Runs AFTER Step 8 so the category fixer and item-specifics work get first call on the
+REM shared daily ReviseFixedPriceItem quota; aborts cleanly if that quota runs out.
+echo/
+echo [STEP 8b] Attaching Amazon product video to listings (100/day)...
+python ai_video_rollout.py --run --limit 100
+if errorlevel 1 (
+    echo [WARNING] Video rollout had issues, continuing...
+)
+echo "Video rollout complete"
 
 REM Step 9: Test and optimize listings with Ollama
 rem echo/
