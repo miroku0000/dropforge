@@ -63,6 +63,26 @@ PY_API_KEY = os.environ.get("PY_API_KEY", "")
 # --- OpenAI -----------------------------------------------------------------
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 
+# --- Ollama (local LLM inference) -------------------------------------------
+# Ollama runs on ruby (this box, COMPUTERNAME=RUBY) but binds ONLY its tailnet
+# address because OLLAMA_HOST is set machine-wide to 100.82.16.65:11434. So
+# 127.0.0.1:11434 is refused, and code that hardcoded localhost had been failing
+# since 2026-09-22 (airotate Step 1 ROI analysis, every morning).
+# Read OLLAMA_HOST so a future address change needs no code edit; normalise it to
+# a full base URL since Ollama's own env var carries no scheme.
+def _ollama_base():
+    host = (os.environ.get("OLLAMA_HOST") or "100.82.16.65:11434").strip()
+    host = host.rstrip("/")
+    if not host.startswith(("http://", "https://")):
+        host = "http://" + host
+    return host
+
+
+OLLAMA_BASE_URL = _ollama_base()
+OLLAMA_GENERATE_URL = OLLAMA_BASE_URL + "/api/generate"
+OLLAMA_CHAT_URL = OLLAMA_BASE_URL + "/api/chat"
+OLLAMA_TAGS_URL = OLLAMA_BASE_URL + "/api/tags"
+
 # --- eBay (Trading / OAuth app credentials) ---------------------------------
 # Note: per-call eBay auth tokens live in credentials.txt (also gitignored);
 # this is only the developer app Cert ID used by a couple of REST helpers.

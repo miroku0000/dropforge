@@ -1,27 +1,36 @@
 """
 Relist Proven Sellers
-Finds ASINs that previously sold well but are no longer listed,
-then submits them to PriceYak for relisting.
+Finds ASINs that previously sold but are no longer listed, then submits them to
+PriceYak for relisting.
 
-Requires:
-- PriceYak sales export CSV in downloads/ (export_*.csv)
-- Active listing cache in .cache_item_details/
+Both inputs come straight from the PriceYak API -- no manual export, no local
+cache, so this runs unattended on every airotate:
+
+  * sales history  -> GET /v0/account/{id}/orders   (all-time, paginated).
+    Each order carries items[].listing.product.product_id = the ASIN.
+    Cancelled and failed orders are NOT counted as sales.
+  * currently listed -> GET /v0/account/{id}/listings (active records only).
+
+This used to read a PriceYak "export_*.csv" from ~/Downloads plus the
+.cache_item_details/ pickles. Nobody was dropping that CSV, so the step logged
+"No PriceYak export file found" and did nothing on EVERY run from Mar 2026 to
+Sep 2026 (95 consecutive no-ops). The API path removes the manual step.
 
 Usage:
-    python ai_relist_proven_sellers.py                  # Relist top 50 with 2+ sales
-    python ai_relist_proven_sellers.py --max 100        # Relist top 100
-    python ai_relist_proven_sellers.py --min-sales 3    # Only 3+ sales
-    python ai_relist_proven_sellers.py --dry-run        # Preview only
+    python ai_relist_proven_sellers.py                  # top 50 with 2+ sales
+    python ai_relist_proven_sellers.py --max 100        # top 100
+    python ai_relist_proven_sellers.py --min-sales 3    # only 3+ sales
+    python ai_relist_proven_sellers.py --since-days 730 # only recent sellers
+    python ai_relist_proven_sellers.py --dry-run        # preview only
 """
 
 import os
+import re
 import sys
-import glob
-import pickle
 import logging
 import argparse
+import collections
 import requests
-import pandas as pd
 from datetime import datetime
 
 logging.basicConfig(
@@ -34,50 +43,74 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-CACHE_DIR = '.cache_item_details'
-DOWNLOADS_DIR = os.path.expanduser('~/Downloads')
-LOCAL_DOWNLOADS = os.path.join(os.getcwd(), 'downloads')
+PY_BASE = "https://www.priceyak.com/v0/account"
+PAGE = 200
+
+# PriceYak also fulfils from walmart/newegg/homedepot; those product ids are not
+# ASINs and cannot be submitted with source="amazon".
+ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 
 import config
 PRICEYAK_ACCOUNT_ID = config.PY_ACCOUNT_ID
 PRICEYAK_API_KEY = config.PY_API_KEY
 
 
-def get_active_asins():
-    """Get ASINs from cached eBay item details (custom labels)."""
-    active = set()
-    if not os.path.exists(CACHE_DIR):
-        return active
-    for f in os.listdir(CACHE_DIR):
-        try:
-            with open(os.path.join(CACHE_DIR, f), 'rb') as fh:
-                data = pickle.load(fh)
-                label = data.get('CustomLabel', '')
-                if label:
-                    active.add(label)
-        except Exception:
+def _paginate(path, token, params=None):
+    """Yield every record from a paginated PriceYak collection endpoint."""
+    headers = {"Authorization": "Bearer " + token, "Accept": "*/*"}
+    offset = 0
+    while True:
+        q = dict(params or {})
+        q.update({"count": PAGE, "offset": offset})
+        resp = requests.get(
+            f"{PY_BASE}/{PRICEYAK_ACCOUNT_ID}/{path}",
+            headers=headers, params=q, timeout=90,
+        )
+        resp.raise_for_status()
+        rows = resp.json().get("data", []) or []
+        if not rows:
+            return
+        for r in rows:
+            yield r
+        offset += len(rows)
+
+
+def _asin_of(listing):
+    """ASIN for a listing record, or None if it isn't an Amazon-sourced ASIN."""
+    product = listing.get("product") or {}
+    asin = product.get("product_id") or listing.get("seller_sku")
+    if not asin:
+        return None
+    asin = str(asin).strip().upper()
+    return asin if ASIN_RE.match(asin) else None
+
+
+def get_active_asins(token):
+    """ASINs that are currently listed, straight from PriceYak."""
+    return {a for r in _paginate("listings", token)
+            if r.get("active") and (a := _asin_of(r))}
+
+
+def get_sold_asins(token):
+    """All-time sales per ASIN -> {asin: (times_sold, last_sale_epoch)}.
+
+    A cancelled or failed order is not a sale: those ASINs never shipped and
+    several of them are cancelled precisely because the item is unsourceable,
+    so counting them would relist exactly the items that cannot be fulfilled.
+    """
+    sold, last = collections.Counter(), {}
+    for order in _paginate("orders", token):
+        if order.get("cancelled") or order.get("state") == "failure":
             continue
-    return active
-
-
-def find_priceyak_export():
-    """Find the latest PriceYak sales export CSV."""
-    for directory in [LOCAL_DOWNLOADS, DOWNLOADS_DIR]:
-        pattern = os.path.join(directory, 'export_*.csv')
-        files = glob.glob(pattern)
-        if files:
-            return max(files, key=os.path.getmtime)
-    return None
-
-
-def get_sold_asins(export_path):
-    """Load sales history and aggregate by ASIN."""
-    df = pd.read_csv(export_path, encoding='latin-1')
-    sold = df[df['Source Item ID'].notna()].groupby('Source Item ID').agg(
-        total_sold=('Order Quantity', 'sum'),
-        last_sale=('Order Date', 'max'),
-    ).sort_values('total_sold', ascending=False)
-    return sold
+        created = order.get("created_time") or 0
+        for item in (order.get("items") or []):
+            asin = _asin_of(item.get("listing") or {})
+            if not asin:
+                continue
+            sold[asin] += 1
+            if created > last.get(asin, 0):
+                last[asin] = created
+    return {a: (c, last.get(a, 0)) for a, c in sold.items()}
 
 
 def priceyak_login():
@@ -127,38 +160,39 @@ def main():
     parser = argparse.ArgumentParser(description="Relist proven sellers via PriceYak")
     parser.add_argument('--max', type=int, default=50, help='Max ASINs to relist (default: 50)')
     parser.add_argument('--min-sales', type=int, default=2, help='Minimum past sales to qualify (default: 2)')
+    parser.add_argument('--since-days', type=int, default=0,
+                        help='Only ASINs whose last sale is within N days (0 = no limit)')
     parser.add_argument('--dry-run', action='store_true', help='Preview only, do not submit')
     args = parser.parse_args()
 
-    # Find PriceYak export
-    export_path = find_priceyak_export()
-    if not export_path:
-        log.error("No PriceYak export file found (export_*.csv)")
-        return
+    token = priceyak_login()
 
-    log.info(f"Using sales export: {export_path}")
+    active = get_active_asins(token)
+    log.info(f"Currently listed ASINs: {len(active)}")
 
-    # Get active ASINs
-    active_asins = get_active_asins()
-    log.info(f"Active ASINs (from cache): {len(active_asins)}")
-
-    # Get sold ASINs
-    sold = get_sold_asins(export_path)
+    sold = get_sold_asins(token)
     log.info(f"ASINs with sales history: {len(sold)}")
 
-    # Filter: sold 2+ times AND not currently listed
-    qualified = sold[(sold['total_sold'] >= args.min_sales) & (~sold.index.isin(active_asins))]
-    log.info(f"Qualified for relisting ({args.min_sales}+ sales, not active): {len(qualified)}")
+    cutoff = 0
+    if args.since_days:
+        cutoff = datetime.now().timestamp() - args.since_days * 86400
 
-    if qualified.empty:
+    qualified = {
+        asin: (count, last)
+        for asin, (count, last) in sold.items()
+        if count >= args.min_sales and asin not in active and last >= cutoff
+    }
+    log.info(f"Qualified for relisting ({args.min_sales}+ sales, not listed): {len(qualified)}")
+
+    if not qualified:
         log.info("No ASINs to relist")
         return
 
-    # Take top N
-    to_relist = qualified.head(args.max)
-    asins = list(to_relist.index)
+    # Best sellers first; break ties toward the more recent seller.
+    ranked = sorted(qualified.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))
+    to_relist = ranked[:args.max]
+    asins = [a for a, _ in to_relist]
 
-    # Print summary
     print(f"\n{'='*60}")
     print(f"RELIST PROVEN SELLERS")
     print(f"{'='*60}")
@@ -167,16 +201,15 @@ def main():
     print(f"Submitting: {len(asins)}")
     print()
 
-    for i, (asin, row) in enumerate(to_relist.iterrows()):
-        print(f"  {i+1:3}. {asin}: {int(row['total_sold'])} sold (last: {row['last_sale'][:10]})")
+    for i, (asin, (count, last)) in enumerate(to_relist):
+        when = datetime.fromtimestamp(last).strftime('%Y-%m-%d') if last else 'unknown'
+        print(f"  {i+1:3}. {asin}: {count} sold (last: {when})")
 
     if args.dry_run:
         print(f"\nDRY RUN -- not submitting to PriceYak")
         return
 
-    # Submit to PriceYak
     print(f"\nSubmitting {len(asins)} ASINs to PriceYak...")
-    token = priceyak_login()
     resp = submit_to_priceyak(asins, token)
     print(f"PriceYak response: {resp.status_code}")
     if resp.status_code == 200:

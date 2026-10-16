@@ -14,6 +14,7 @@ import base64
 from listing_ai_stats import log_entry
 from datetime import datetime
 import requests
+import config
 from html import escape
 import os
 import pickle
@@ -2262,7 +2263,9 @@ def update_item_specifics(
 
 # --- LLM Interaction for Specifics ---
 # Define constants for clarity
-OLLAMA_DEFAULT_URL = "http://localhost:11434/api/generate"
+# ruby (this box) binds Ollama to its tailnet address only -- localhost:11434 is
+# refused. config.OLLAMA_* reads OLLAMA_HOST so the address lives in one place.
+OLLAMA_DEFAULT_URL = config.OLLAMA_GENERATE_URL
 
 # Configurable LLM Models - Choose based on speed vs quality needs
 OLLAMA_MODELS = {

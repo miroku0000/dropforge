@@ -9,6 +9,7 @@ import argparse
 import pandas as pd
 import requests
 import json
+import config
 from urllib.parse import quote_plus
 from datetime import datetime
 
@@ -194,7 +195,8 @@ Your 5 queries:"""
     
     # First check if Ollama is running
     try:
-        test = requests.get("http://localhost:11434/api/tags", timeout=2)
+        # ruby's Ollama is tailnet-bound (see config.OLLAMA_BASE_URL); localhost is refused.
+        test = requests.get(config.OLLAMA_TAGS_URL, timeout=10)
         if test.status_code != 200:
             raise Exception("Ollama not available")
     except:
@@ -203,9 +205,9 @@ Your 5 queries:"""
     
     try:
         response = requests.post(
-            "http://localhost:11434/api/chat",  # Use chat endpoint
+            config.OLLAMA_CHAT_URL,  # chat endpoint on ruby (tailnet)
             json={
-                "model": "llama3.2",  # More likely to be available
+                "model": "llama3.2:3b",  # exact tag -- bare "llama3.2" 404s on ruby
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "temperature": 0.3  # Lower temperature for more consistent results

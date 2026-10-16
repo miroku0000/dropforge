@@ -10,6 +10,11 @@ nothing breaks. Configure any of these in notify_config.txt (key=value lines):
     ntfy_server=https://ntfy.sh           # optional, this is the default
     telegram_token=123:ABC                # optional Telegram bot
     telegram_chat_id=987654321
+    email_to=you@example.com              # optional; defaults to GMAIL_ADDRESS.
+                                          # Email is the automatic LAST-RESORT
+                                          # fallback when ntfy/Telegram fail or
+                                          # are quota-exhausted -- it reuses the
+                                          # Gmail creds already in config.py.
 
 Usage:
     from notify import send
@@ -85,8 +90,21 @@ def send(title, message, priority="default", tags=None):
             )
             if r.status_code < 300:
                 sent = True
+            else:
+                # Used to be silent: a wrong token/chat_id looked identical to
+                # "telegram not configured", which hid the misconfiguration.
+                log.warning(f"telegram returned {r.status_code}: {r.text[:120]}")
         except Exception as e:
             log.warning(f"telegram push failed: {e}")
+
+    # Last-resort EMAIL fallback. ntfy's free tier enforces a daily message quota and
+    # silently 429s once it is hit (observed 2026-09-26/27: 5 rejections in a morning and
+    # a 12-alert backlog rotting in logs/undelivered_notifications.txt). Gmail creds are
+    # already configured for the returns flow, so this needs no new secret and makes
+    # "critical alert vanished" impossible.
+    if not sent:
+        if _send_email(title, message):
+            sent = True
 
     first = (message or "").splitlines()[0] if message else ""
     log.info(f"[NOTIFY] {title} :: {first}")
@@ -97,6 +115,42 @@ def send(title, message, priority="default", tags=None):
         if topic or (tok and chat):     # a channel IS configured but rejected it
             _queue_undelivered(title, first)
     return sent
+
+
+def _send_email(title, message):
+    """Email the alert to ourselves via Gmail. Returns True if it went out.
+
+    Deliberately the LAST channel tried: it is slower and noisier than push, but it has
+    no quota worth worrying about, so it is the right floor under ntfy/Telegram.
+    """
+    try:
+        import config
+        addr = getattr(config, "GMAIL_ADDRESS", "") or ""
+        pw = getattr(config, "GMAIL_APP_PASSWORD", "") or ""
+    except Exception:
+        return False
+    cfg = _config()
+    to = cfg.get("email_to") or addr
+    if not addr or not pw or not to:
+        return False
+    try:
+        import ssl
+        import smtplib
+        from email.message import EmailMessage
+        msg = EmailMessage()
+        msg["From"] = addr
+        msg["To"] = to
+        msg["Subject"] = f"[eBay alert] {title}"[:200]
+        msg.set_content(message or title)
+        ctx = ssl.create_default_context()
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=40) as s:
+            s.login(addr, pw.replace(" ", ""))
+            s.send_message(msg)
+        log.info("alert emailed to %s (push channels unavailable)", to)
+        return True
+    except Exception as e:
+        log.warning(f"email fallback failed: {e}")
+        return False
 
 
 def _read_backlog():

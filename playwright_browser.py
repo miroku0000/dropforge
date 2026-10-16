@@ -12,6 +12,7 @@ Chrome process.
 """
 
 import os
+import socket
 import subprocess
 import time
 import logging
@@ -19,6 +20,12 @@ import logging
 log = logging.getLogger(__name__)
 
 PROFILE_DIR = os.path.join(os.getcwd(), '.playwright_profile')
+# The fallback launcher must NOT reuse PROFILE_DIR. A long-lived CDP Chrome holds an
+# exclusive lock on it (observed: locked since 2026-09-23), so launch_persistent_context
+# on the same dir dies instantly with exitCode=21 -- that is what killed Steps 0e/0f/0l
+# every morning. A separate dir has no session cookies, but a broken launch has none
+# either, and the CDP path below is now retried hard enough that fallback is rare.
+FALLBACK_PROFILE_DIR = os.path.join(os.getcwd(), '.playwright_profile_fallback')
 CDP_PORT = 19222
 
 # How long to wait for the user to solve a CAPTCHA (seconds)
@@ -49,16 +56,35 @@ def _find_chrome():
     return None
 
 
-def _try_connect(playwright, port, timeout=3000):
-    """Try to connect to Chrome via CDP. Returns Browser or None."""
+def _cdp_port_open(port, host="127.0.0.1", timeout=1.0):
+    """True if something is already listening on the CDP port. Used to decide whether
+    an existing Chrome is worth waiting for instead of launching a second one."""
     try:
-        browser = playwright.chromium.connect_over_cdp(
-            f"http://localhost:{port}",
-            timeout=timeout,
-        )
-        return browser
-    except Exception:
-        return None
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _try_connect(playwright, port, timeout=15000, attempts=4):
+    """Try to connect to Chrome via CDP. Returns Browser or None.
+
+    Retries with a generous timeout: when the box is loaded (observed 37 live Chrome
+    processes) a 3s single-shot connect loses the race, the caller thinks no Chrome
+    exists, and it ends up in the profile-locking fallback launch.
+    """
+    for attempt in range(attempts):
+        try:
+            return playwright.chromium.connect_over_cdp(
+                f"http://localhost:{port}",
+                timeout=timeout,
+            )
+        except Exception as e:
+            if attempt == attempts - 1:
+                log.warning("CDP connect failed after %d attempts: %s", attempts, str(e)[:120])
+            else:
+                time.sleep(2)
+    return None
 
 
 def _is_bot_blocked(page):
@@ -352,6 +378,25 @@ def launch_ebay_browser(playwright, profile_dir=None, viewport=None,
 
     if browser:
         log.info("Connected to existing Chrome instance")
+    elif _cdp_port_open(port):
+        # A Chrome IS already listening on the debug port, we just lost the race to it.
+        # Launching another one would contend for the same locked profile dir and die
+        # (exitCode=21). Keep trying to ATTACH instead -- that is what the steps which
+        # never failed (traffic report, ads report) end up doing.
+        log.warning("CDP port %d is open but connect failed; retrying attach "
+                    "instead of launching a second Chrome", port)
+        for attempt in range(6):
+            time.sleep(3)
+            browser = _try_connect(playwright, port, attempts=1)
+            if browser:
+                log.info("Attached to existing Chrome after %ds", (attempt + 1) * 3)
+                break
+        if not browser:
+            log.error("Could not attach to the Chrome already on port %d. NOT launching a "
+                      "second instance (its profile is locked). Close that Chrome and retry.", port)
+            raise RuntimeError(
+                f"CDP port {port} is held by a Chrome we cannot attach to; refusing to "
+                f"launch a competing instance on the locked profile {profile_dir}")
     else:
         # 2. Launch Chrome with remote debugging
         chrome_path = _find_chrome()
@@ -431,7 +476,16 @@ window.navigator.permissions.query = (parameters) =>
 
 
 def _fallback_launch(playwright, profile_dir, viewport, accept_downloads, headless):
-    """Fallback: use Playwright-managed Chrome (less stealthy but works without CDP)."""
+    """Fallback: use Playwright-managed Chrome (less stealthy but works without CDP).
+
+    Always uses FALLBACK_PROFILE_DIR, never the caller's profile_dir: the CDP Chrome
+    holds an exclusive lock on the main profile, and launch_persistent_context against a
+    locked dir exits immediately with code 21.
+    """
+    if os.path.abspath(profile_dir) == os.path.abspath(PROFILE_DIR):
+        profile_dir = FALLBACK_PROFILE_DIR
+        log.warning("fallback: using isolated profile %s (main profile is CDP-locked)", profile_dir)
+    os.makedirs(profile_dir, exist_ok=True)
     log.info("Using fallback: Playwright-managed Chrome (channel='chrome')")
     try:
         context = playwright.chromium.launch_persistent_context(

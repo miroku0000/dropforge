@@ -3,6 +3,7 @@ import glob
 import pandas as pd
 import openpyxl
 import requests
+import config
 import json
 import time
 import shutil
@@ -367,7 +368,7 @@ End Description. Provide JSON response:"""
             for attempt in range(retries + 1):
                 try:
                     response = requests.post(
-                        "http://localhost:11434/api/generate",
+                        config.OLLAMA_GENERATE_URL,   # ruby is tailnet-bound; localhost is refused
                         json={
                             "model": model_name,
                             "prompt": prompt,

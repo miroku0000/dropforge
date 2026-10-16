@@ -12,6 +12,10 @@ keyed by source retailer (amazon, walmart, newegg, ...). Each source uses the
     margin_percent      % of price taken as margin (stored as a fraction: 0.25 = 25%)
   quantity_in_stock   max qty listed per item  <-- qty=2 doubles eBay $-limit burn
   margin_min          floor $ profit
+  internal_ebay_fee_percent
+                      the eBay fee the pricer ASSUMES, also in the denominator, so
+                      it moves every price on the source. Overstating it pads every
+                      price with fee that eBay never charges.
   enable_sales_ranges when true, slow movers get repriced to sales_ranges margin
   sales_ranges[]      margin_percent applied by recent sales_count
 
@@ -29,6 +33,9 @@ Usage:
 
     # Change a range (select the range by its price_point):
     python priceyak_margins.py set --source amazon --price-point 25 --fixed 4.99 --percent 20
+
+    # Correct the assumed eBay fee for a source (moves EVERY price on it):
+    python priceyak_margins.py set --source amazon --ebay-fee 13
 
     # Drop listed quantity to 1 for a source (frees eBay $-limit headroom):
     python priceyak_margins.py set-qty --qty 1 --source amazon
@@ -199,6 +206,17 @@ def cmd_set(args, token):
     if args.min_margin is not None:
         changes.append((f"{args.source}/margin_min", f"${cfg.get('margin_min', 0)}", f"${args.min_margin}"))
         cfg["margin_min"] = args.min_margin
+    if args.ebay_fee is not None:
+        # The fee sits in the pricer's DENOMINATOR: price = (cost + fixed + ao) /
+        # (1 - fee - margin) + paypal_fixed. A wrong value here moves every price,
+        # and a value large enough to drive the denominator negative would produce
+        # nonsense prices, so refuse anything outside a plausible band.
+        if not 0.0 <= args.ebay_fee <= 40.0:
+            raise SystemExit(f"--ebay-fee {args.ebay_fee} is outside 0-40 percentage points; refusing.")
+        frac = args.ebay_fee / 100.0
+        changes.append((f"{args.source}/internal_ebay_fee_percent",
+                        pct(cfg.get("internal_ebay_fee_percent", 0)), pct(frac)))
+        cfg["internal_ebay_fee_percent"] = frac
     if args.sales_margin is not None:
         frac = args.sales_margin / 100.0
         sr = cfg.get("sales_ranges") or [{}]
@@ -208,7 +226,8 @@ def cmd_set(args, token):
         changes.append((f"{args.source}/sales_ranges[0] margin_percent", old, pct(frac)))
 
     if not changes:
-        raise SystemExit("Nothing to change. Pass --fixed/--percent (+--price-point), --qty, --min-margin, or --sales-margin.")
+        raise SystemExit("Nothing to change. Pass --fixed/--percent (+--price-point), --qty, "
+                         "--min-margin, --sales-margin, or --ebay-fee.")
     _apply_and_write(token, pricer, changes, args.dry_run)
 
 
@@ -266,6 +285,9 @@ def main():
     p.add_argument("--percent", type=float, help="Set margin_percent for that range, in %% points (25 = 25%%)")
     p.add_argument("--qty", type=int, help="Set quantity_in_stock")
     p.add_argument("--min-margin", type=float, help="Set margin_min ($)")
+    p.add_argument("--ebay-fee", type=float,
+                   help="Set internal_ebay_fee_percent -- the eBay fee the pricer assumes -- "
+                        "in %% points (13 = 13%%)")
     p.add_argument("--sales-margin", type=float, help="Set slow-mover sales_ranges[0] margin_percent, in %% points")
     p.add_argument("--yes", dest="dry_run", action="store_false", help="Actually apply (default is dry-run)")
     p.add_argument("--dry-run", dest="dry_run", action="store_true", default=True)
