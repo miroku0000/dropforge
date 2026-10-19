@@ -1,0 +1,6 @@
+# Batch files MUST keep CRLF. cmd.exe is unreliable with LF-only .bat files --
+# labels/goto and multi-line `if (...)` blocks can misparse. airotate.bat was
+# silently converted to LF by an editor on 2026-10-19; this keeps git from
+# carrying that back in and makes such a conversion show up as a real diff.
+*.bat text eol=crlf
+*.cmd text eol=crlf

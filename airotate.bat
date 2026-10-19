@@ -11,8 +11,13 @@ echo/
 
 REM Load tunable listing knobs (auto-adjusted by check_limits.py based on headroom)
 call listing_config.bat
-REM Snapshot active-listing count so the mid-day check can measure net growth
+REM Snapshot active-listing count so the mid-day check can measure net growth.
+REM Checked because a silent failure here leaves the mid-day run with no
+REM baseline to measure growth against.
 python check_limits.py --snapshot
+if errorlevel 1 (
+    echo [WARNING] Listing-count snapshot failed - mid-day growth check has no baseline
+)
 
 REM Step 0-ALERT: Are the alert channels actually alive? Every other step's
 REM warning, and every revenue-critical alert (send-offers, order funding,
@@ -469,10 +474,19 @@ if errorlevel 1 (
 
 :after_listing
 
-rem REM Step 5: Wait before processing
-rem echo/
-rem echo [STEP 5] Waiting 20 seconds before processing...
-rem python sleep.py 20
+REM Step 5: Let the background batch uploader drain the scrape queue BEFORE
+REM Step 6 kills it. scrapeandlist_batch.bat returns when the SCRAPER exits,
+REM not the uploader, and the uploader only polls the queue every 30s -- so a
+REM hard kill here discards whatever was queued inside that last poll window.
+REM On 2026-10-16 that was the whole run: 41 items left `queued` and then
+REM thrown away by the next scrape. The old fixed 20s sleep could never cover
+REM a long drain; this waits on the actual queue and alerts if work is lost.
+echo/
+echo [STEP 5] Waiting for batch uploader to drain the scrape queue...
+python wait_for_uploader.py --timeout 600 --grace 45
+if errorlevel 1 (
+    echo [WARNING] Scrape queue did not fully drain - some scraped ASINs were lost
+)
 
 REM Step 6: Kill batch uploader
 echo/
@@ -503,22 +517,32 @@ if errorlevel 1 (
     echo [WARNING] Rejected-ASIN harvester had issues, continuing...
 )
 
-REM Step 7: Apply error handling patches if available
+
+REM Step 6d: OFF-EBAY CONTENT GATE -- standing policy enforcement.
+REM We never call AddItem (PriceYak creates the listing and writes the
+REM description, including its own eb.fixelpixel.net tracking beacon), so there
+REM is no pre-AddItem hook on our side. This is the earliest point we control:
+REM straight after Step 4 lists and Step 6 stops the uploader, in the same cycle.
+REM Strips seller-authored off-eBay content (external sales links, contact info,
+REM "visit our website") and quarantines ASINs whose text cannot be redacted.
+REM The PriceYak beacon is COUNTED, not stripped -- it is on 95 percent of listings and
+REM needs the upstream fix; see ai_ebay_policy_gate.py.
 echo/
-echo [STEP 7] Applying error handling patches...
-REM Try combined patches first (avoids conflicts)
-python -c "try: from combined_ebay_fixes import apply_combined_patches; apply_combined_patches(); print('[OK] Combined patches applied (retry + XML fixes)')" 2>nul
-if errorlevel 1 (
-    REM Fallback to individual patches if combined not available
-    python -c "try: from ebay_utils_error_fixes import apply_monkey_patches; apply_monkey_patches(); print('[OK] Error patches applied')" 2>nul
-    if errorlevel 1 (
-        echo [INFO] Running without error patches
-    )
-    python -c "try: from xml_entity_fixes import apply_xml_fixes; apply_xml_fixes(); print('[OK] XML fixes applied')" 2>nul
-    if errorlevel 1 (
-        echo [INFO] Running without XML fixes
-    )
+echo [STEP 6d] Off-eBay content gate on newly-created listings...
+python ai_ebay_policy_gate.py --hours 36 --apply
+if errorlevel 2 (
+    echo [WARNING] Policy gate was quota-truncated and inspected NOTHING - not an all-clear.
+) else if errorlevel 1 (
+    echo [WARNING] Policy gate had issues, continuing...
 )
+
+REM Step 7 (REMOVED 2026-10-19): it never did anything. The three
+REM `python -c "try: ..."` one-liners were a SyntaxError (a bare `try:` with no
+REM except/finally), hidden by `2>nul`, so the fallback chain always printed
+REM "Running without error patches" as if the modules were missing -- they are
+REM not. Even with valid syntax it was meaningless: `python -c` is a separate
+REM process, so monkey-patching there cannot affect any later step. The patches
+REM that matter are applied in-process by test_ebay_utils.py in Step 8.
 
 REM Step 8: Test and optimize listings with OpenAI using batch mode
 echo/
