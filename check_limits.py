@@ -37,17 +37,28 @@ log = logging.getLogger(__name__)
 
 CONFIG = "listing_config.bat"
 STATE = "listing_state.json"
-KNOBS = ("PLAN_LIMIT", "MAX_LISTINGS", "MAX_URLS", "RELIST_MAX", "DELETE_MAX", "MIN_PRICE", "MAX_PRICE", "PAUSE_SCRAPE")
+KNOBS = ("PLAN_LIMIT", "MAX_LISTINGS", "MAX_URLS", "RELIST_MAX", "DELETE_MAX", "MIN_PRICE",
+         "MAX_PRICE", "PAUSE_SCRAPE", "PAUSE_UNTIL_REPRICE")
 # Knobs this controller never tunes but MUST carry through a rewrite. A knob
 # missing from KNOBS used to be silently dropped by write_config(), which left
 # airotate passing an empty --max-price and crashed the scrape step (Sep 2026).
-KNOB_DEFAULTS = {"MAX_PRICE": 150, "PAUSE_SCRAPE": 0}
+KNOB_DEFAULTS = {"MAX_PRICE": 150, "PAUSE_SCRAPE": 0, "PAUSE_UNTIL_REPRICE": 0}
 KNOB_COMMENTS = {
     "MAX_PRICE": ["REM Upper price bound for new scraping. Store is bound by eBay's ~$484,882 total-",
                   "REM listed-value limit, so cheaper items = more listings under the same cap.",
                   "REM $150 keeps new inventory in the cap-efficient band (~$97 avg fills the 5000 plan)."],
     "PAUSE_SCRAPE": ["REM 1 = airotate skips relist + scrape (set automatically while eBay $ headroom is",
                      "REM inside the reserve; PriceYak cannot raise any price without headroom)."],
+    "PAUSE_UNTIL_REPRICE": [
+        "REM MANUAL HOLD. 1 = keep PAUSE_SCRAPE pinned at 1 regardless of headroom, so the",
+        "REM pricing-floor reprice can finish before new inventory competes for the cap.",
+        "REM Set 2026-10-21 (Randy): floor margin 20.7% (commit a4dab5c) needs the catalogue",
+        "REM to reprice +16.1%; at 3,303 listings that is $416,465 -> $483,678 projected against",
+        "REM $483,882 usable, a $204 cushion. ~143 new listings/run would re-breach it and",
+        "REM strand part of the catalogue below floor (still losing ~$1.50-3.00 a sale).",
+        "REM Honoured BEFORE the headroom auto-resume branch -- a plain PAUSE_SCRAPE=1 does NOT",
+        "REM hold, because headroom ($63.8k) is far above RESUME_AMOUNT and would flip it back.",
+        "REM Clear to 0 when the reprice completes (see reprice_hold_state.json)."],
 }
 PLAN_BUFFER = 20   # keep the target this far under the PriceYak plan ceiling
 URLS_MIN, URLS_MAX = 200, 3000
@@ -192,7 +203,17 @@ def main():
             new["MAX_LISTINGS"] = min(target + 300, ceiling)
             actions.append(f"store pinned; raising target to {new['MAX_LISTINGS']} (plan ceiling {ceiling})")
 
-    if amt_rem is not None and int(cfg.get("PAUSE_SCRAPE", 0) or 0) == 1 and amt_rem > RESUME_AMOUNT:
+    # MANUAL HOLD -- checked BEFORE the headroom auto-resume below. Without this a
+    # plain PAUSE_SCRAPE=1 is undone on the next run: headroom sits far above
+    # RESUME_AMOUNT, so the resume branch fires and listing restarts mid-reprice.
+    hold = int(cfg.get("PAUSE_UNTIL_REPRICE", 0) or 0) == 1
+    if hold:
+        new["PAUSE_SCRAPE"] = 1
+        new["MAX_URLS"] = URLS_MIN
+        actions.append("PAUSE_UNTIL_REPRICE=1 manual hold -> PAUSE_SCRAPE pinned at 1 "
+                       f"(headroom ${amt_rem:,.0f} would otherwise auto-resume); "
+                       "clear the hold when the pricing-floor reprice completes")
+    elif amt_rem is not None and int(cfg.get("PAUSE_SCRAPE", 0) or 0) == 1 and amt_rem > RESUME_AMOUNT:
         new["PAUSE_SCRAPE"] = 0
         actions.append(f"eBay $ headroom ${amt_rem:,.0f} > ${RESUME_AMOUNT:,} -> PAUSE_SCRAPE=0: listing resumes")
 
