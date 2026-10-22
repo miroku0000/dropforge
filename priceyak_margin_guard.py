@@ -42,6 +42,8 @@ import logging
 from datetime import datetime, timedelta
 
 from pnl_month import py_login, fetch_orders_until, cost_of
+from pricing_floor import (floor_margin_pct, recovered_cost, is_sale_reversed,
+                           describe as describe_floor)
 from priceyak_margins import get_account, put_pricer, backup_pricer, BACKUP_DIR
 import notify
 
@@ -134,10 +136,17 @@ def realized_sales(token, days, ad_rate=0.0):
             continue
         fees = o.get("destination_fees")
         fees = fees / 100.0 if fees else revenue * 0.13
-        net = revenue - cost - fees
+        # Subtract supplier cost we already got back. Without this a refunded
+        # order books its full cost as a loss and ratchets the margin floor on
+        # money we were repaid (97mbamsu: -$18.36 booked, real loss $3.42).
+        rec = recovered_cost(o)
+        net = revenue - (cost - rec) + 0.0 - fees
         ad = revenue * ad_rate
         rows.append({"id": o.get("id"), "revenue": revenue, "cost": cost,
-                     "fees": fees, "ad": ad, "net": net, "net_ads": net - ad, "ts": o.get("created_time")})
+                     "recovered": rec, "fees": fees, "ad": ad, "net": net,
+                     "net_ads": net - ad, "ts": o.get("created_time"),
+                     # A reversed sale is not a pricing signal -- see pricing_floor.
+                     "reversed": is_sale_reversed(o, revenue, cost)})
     return rows
 
 
@@ -152,7 +161,10 @@ def raise_floors(token, points):
             continue
         sr = cfg.get("sales_ranges") or [{}]
         old = float(sr[0].get("margin_percent", 0)) * 100
-        new = min(old + points, MAX_MARGIN_PCT)
+        # The never-lose floor is the single authority on the lower bound: a
+        # ratchet may go above it, never below. See pricing_floor.py.
+        floor_pts = floor_margin_pct() * 100
+        new = min(max(old + points, floor_pts), MAX_MARGIN_PCT)
         if new > old:
             sr[0]["margin_percent"] = round(new / 100.0, 4)
             cfg["sales_ranges"] = sr
@@ -179,17 +191,30 @@ def main():
         notify.send("Margin guard FAILED", f"Could not read PriceYak sales: {e}", priority="high", tags="warning")
         sys.exit(1)
 
-    n = len(rows)
-    total_rev = sum(r["revenue"] for r in rows)
-    total_net = sum(r["net"] for r in rows)            # after final value fee
-    total_net_ads = sum(r["net_ads"] for r in rows)    # ... and after promoted-listings ad fee
-    losses = [r for r in rows if r["net_ads"] < 0]
+    # Split pricing losses from reversed sales FIRST, then measure. A reversed sale
+    # (buyer refunded, e.g. the B000ARPVO8 "10 Pack" that ships 1) cannot be fixed
+    # by any price, so it must not drive the margin ratchet -- it is reported, not
+    # acted on, and it is excluded from every aggregate below so the headline and
+    # the alert cannot disagree.
+    reversals = [r for r in rows if r.get("reversed")]
+    priced = [r for r in rows if not r.get("reversed")]
+    losses = [r for r in priced if r["net_ads"] < 0]
+    n = len(priced)
+    total_rev = sum(r["revenue"] for r in priced)
+    total_net = sum(r["net"] for r in priced)            # after final value fee
+    total_net_ads = sum(r["net_ads"] for r in priced)    # ... and after ad fee
     margin_pct = (total_net / total_rev * 100) if total_rev else 0.0
     margin_ads_pct = (total_net_ads / total_rev * 100) if total_rev else 0.0
 
     log.info(f"window {args.days}d: {n} sales, net ${total_net:.2f} on ${total_rev:.2f} ({margin_pct:.1f}%); "
              f"after {100*ad_rate:.1f}% ads ({ad_src}): ${total_net_ads:.2f} ({margin_ads_pct:.1f}%), "
              f"{len(losses)} loss sales")
+    if reversals:
+        log.info("  %d reversed sale(s) EXCLUDED from the pricing signal "
+                 "(buyer refunded; no price prevents these):", len(reversals))
+        for r in reversals:
+            log.info("    REVERSAL %s: rev $%.2f cost $%.2f recovered $%.2f -> net $%.2f",
+                     r["id"], r["revenue"], r["cost"], r.get("recovered", 0.0), r["net_ads"])
     for r in losses:
         log.info(f"  LOSS {r['id']}: rev ${r['revenue']:.2f} - cost ${r['cost']:.2f} "
                  f"- fees ${r['fees']:.2f} - ads ${r['ad']:.2f} = ${r['net_ads']:.2f}")

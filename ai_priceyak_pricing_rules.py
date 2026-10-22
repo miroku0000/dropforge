@@ -56,7 +56,9 @@ from datetime import datetime
 import config
 from pnl_month import py_login
 from priceyak_margins import get_account, put_pricer, backup_pricer, BACKUP_DIR
-from priceyak_margin_guard import realized_sales, effective_ad_rate
+from pricing_floor import floor_margin_pct, describe as describe_floor
+from priceyak_margin_guard import (realized_sales, effective_ad_rate, WINDOW_DAYS as GUARD_WINDOW_DAYS,
+                                   MIN_NET_PCT as GUARD_MIN_NET_PCT, MIN_SALES_FOR_PCT as GUARD_MIN_SALES)
 from ai_priceyak_price_optimizer import load_traffic
 import notify
 
@@ -74,7 +76,12 @@ MODEL = "gpt-4o"
 SOURCES = ["amazon"]
 
 # --- guardrails (code, never the prompt) ----------------------------------
-MIN_MARGIN_PCT = 8.0      # below this a sale is net-negative once ads are paid:
+# The lower bound is NOT a local constant any more -- pricing_floor.py is the single
+# authority, and it is ads-aware. 8.0 was simply wrong: with the fee denominator at
+# 0.13 and ads at ~11.7%, a margin of 8% nets -4.7% of cost. Break-even is the ad
+# rate itself (11.7%), so every value the two systems fought over (8/9/10%) lost
+# money. MIN_MARGIN_PCT is kept only as a floor-of-last-resort if the import fails.
+MIN_MARGIN_PCT = 8.0      # SUPERSEDED by pricing_floor.floor_margin_pct(); see below
                           # realized net runs ~12 pts above nominal margin, and
                           # the ad fee alone is ~7.5% of revenue.
 MAX_MARGIN_PCT = 35.0     # above this we are far enough over market that the
@@ -207,8 +214,22 @@ def ask_model(client, payload):
 
 
 # ------------------------------------------------------------------- guard
-def guard(proposal, current, restructure, max_units=None):
+def below_guard_floor(token, ad_rate):
+    """True while priceyak_margin_guard would call the store under its floor:
+    net after ads under GUARD_MIN_NET_PCT of revenue over its window. The tuner
+    must not cut margins then -- on 2026-10-20 it cut 12%->10% the same evening
+    the guard reported 5.0% after ads, the two automations fighting each other."""
+    rows = realized_sales(token, GUARD_WINDOW_DAYS, ad_rate)
+    rev = sum(r["revenue"] for r in rows)
+    net_pct = sum(r["net_ads"] for r in rows) / rev * 100 if rev else 0.0
+    return len(rows) >= GUARD_MIN_SALES and net_pct < GUARD_MIN_NET_PCT, net_pct, len(rows)
+
+
+def guard(proposal, current, restructure, max_units=None, no_cuts=False):
     """Clamp the model's proposal. Returns (tiers, days_back, notes).
+
+    no_cuts: the store is under the margin guard's floor, so no existing tier
+    may go down (raises are still allowed).
 
     `tiers` is a list of {sales_count, margin_pct} or None to make no change.
     Every rejection is recorded in `notes` so the audit trail shows what the
@@ -233,10 +254,17 @@ def guard(proposal, current, restructure, max_units=None):
         if sc < 0:
             notes.append(f"dropped tier with negative sales_count {sc}")
             continue
-        clamped = max(MIN_MARGIN_PCT, min(MAX_MARGIN_PCT, mp))
+        # pricing_floor is the single authority on the lower bound and is
+        # ads-aware; MIN_MARGIN_PCT only survives as a fallback.
+        # floor_margin_pct() with no argument uses the measured default ad rate
+        # (11.7%); guard() has no ad_rate in scope, and pricing_floor applies
+        # ABSOLUTE_MIN_MARGIN_PCT underneath so a stale ads report cannot unlock
+        # a money-losing floor.
+        _floor = max(MIN_MARGIN_PCT, floor_margin_pct() * 100.0)
+        clamped = max(_floor, min(MAX_MARGIN_PCT, mp))
         if clamped != mp:
             notes.append(f"tier {sc}: {mp:.1f}% clamped to {clamped:.1f}% "
-                         f"(bounds {MIN_MARGIN_PCT:.0f}-{MAX_MARGIN_PCT:.0f}%)")
+                         f"(bounds {_floor:.1f}-{MAX_MARGIN_PCT:.0f}%)")
         # Step limit applies only to tiers that already exist. A brand-new tier
         # has no previous value to step from, so the bounds above are its guard.
         if sc in cur and not restructure:
@@ -246,6 +274,10 @@ def guard(proposal, current, restructure, max_units=None):
                 notes.append(f"tier {sc}: {clamped:.1f}% limited to {stepped:.1f}% "
                              f"(max {MAX_STEP_POINTS:.0f} pts/run)")
                 clamped = stepped
+        if no_cuts and sc in cur and clamped < cur[sc]:
+            notes.append(f"tier {sc}: cut to {clamped:.1f}% blocked -- store is under the margin "
+                         f"guard floor; holding {cur[sc]:.1f}%")
+            clamped = cur[sc]
         # A tier nobody can reach is dead config that hides a flat margin behind
         # a tiered-looking schedule. Allow one step above the observed ceiling so
         # the schedule can still reward growth, and drop anything beyond it.
@@ -253,8 +285,8 @@ def guard(proposal, current, restructure, max_units=None):
             notes.append(f"dropped unreachable tier {sc}+ (best listing sold {max_units} "
                          f"in the traffic window)")
             continue
-        if clamped in (MIN_MARGIN_PCT, MAX_MARGIN_PCT):
-            notes.append(f"tier {sc} sits exactly on the {'floor' if clamped == MIN_MARGIN_PCT else 'ceiling'} "
+        if clamped in (_floor, MAX_MARGIN_PCT):
+            notes.append(f"tier {sc} sits exactly on the {'floor' if clamped == _floor else 'ceiling'} "
                          f"({clamped:.0f}%) -- the bound is deciding this, not the model")
         tiers.append({"sales_count": sc, "margin_pct": round(clamped, 1)})
 
@@ -443,7 +475,8 @@ def main():
         },
         "demand_funnel": demand,
         "ad_rate_pct": round(ad_rate * 100, 1),
-        "hard_bounds": {"min_margin_pct": MIN_MARGIN_PCT, "max_margin_pct": MAX_MARGIN_PCT,
+        "hard_bounds": {"min_margin_pct": round(floor_margin_pct() * 100.0, 2),
+                        "max_margin_pct": MAX_MARGIN_PCT,
                         "max_tiers": MAX_TIERS},
         "recent_changes": state["changes"][-5:],
     }
@@ -453,8 +486,12 @@ def main():
     proposal = ask_model(client, payload)
     log.info("model proposes: %s", json.dumps(proposal))
 
+    losing, net_pct, n_sales = below_guard_floor(token, ad_rate)
+    log.info("margin guard view: %.1f%% after ads on %d sales / %dd%s", net_pct, n_sales,
+             GUARD_WINDOW_DAYS, " -- UNDER floor, cuts blocked" if losing else "")
     tiers, days, notes = guard(proposal, cfg, args.restructure,
-                               max_units=demand.get("max_units_any_single_listing"))
+                               max_units=demand.get("max_units_any_single_listing"),
+                               no_cuts=losing)
     for n in notes:
         log.info("guard: %s", n)
     if not tiers:
