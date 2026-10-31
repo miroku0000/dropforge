@@ -118,9 +118,23 @@ def load_traffic():
         log.warning("zero-click rule skipped: no header row in %s", path)
         return {}, 0
     rows = list(csv.DictReader(io.StringIO("\n".join(raw[hdr:]))))
-    ctr_col = next((c for c in rows[0] if "click-through rate" in c.lower()), None) if rows else None
+    # Count page views DIRECTLY, never via the CTR column. The CTR column is
+    # "Page views from eBay site / Total impressions" -- its numerator EXCLUDES
+    # off-eBay page views (Promoted Offsite and external search). So "CTR == 0"
+    # means "nobody viewed this from the eBay site", which is much narrower than
+    # "nobody viewed this at all", and rule D meant the latter.
+    #
+    # Measured on the 2026-10-28 report: 1,262 rows had CTR == 0, but only 121
+    # had zero TOTAL page views. Of the 1,141 difference, every single one had
+    # >0 total page views and 0 on-eBay page views -- i.e. the whole gap is this
+    # definitional mismatch, not rounding. Rule D was culling listings that were
+    # getting real (off-eBay) traffic.
+    #
+    # Match the exact header: cols 25-28 are per-channel "Page views via ..."
+    # breakdowns and must not be picked up here.
+    pv_col = next((c for c in rows[0] if c.strip().lower() == "total page views"), None) if rows else None
     id_col = next((c for c in rows[0] if "item id" in c.lower()), None) if rows else None
-    if not ctr_col or not id_col:
+    if not pv_col or not id_col:
         log.warning("zero-click rule skipped: unexpected columns in %s", path)
         return {}, 0
 
@@ -135,8 +149,8 @@ def load_traffic():
     for r in rows:
         iid = re.sub(r"[^0-9]", "", r.get(id_col) or "")
         if iid:
-            out[iid] = num(r.get(ctr_col)) == 0.0     # CTR 0 <=> zero page views
-    log.info("traffic report %s: %d listings, %d-day window, %d with zero clicks",
+            out[iid] = num(r.get(pv_col)) == 0.0      # true zero page views in the window
+    log.info("traffic report %s: %d listings, %d-day window, %d with zero page views",
              os.path.basename(path), len(out), window, sum(out.values()))
     return out, window
 
