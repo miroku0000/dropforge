@@ -1950,6 +1950,28 @@ def update_item_description(
     new_description = _strip_openai_tag(new_description)
     new_description = remove_undesired_characters(new_description)
     new_description = clean_llm_description_output(new_description)
+
+    # REVISE-PATH OFF-EBAY GUARD (2026-11-02). Every description write in this
+    # repo funnels through here, so this is the one place that can guarantee we
+    # never push a third-party reference back onto a listing. Listing
+    # 227592872100 was hidden under "Offering to Buy or Sell Outside of eBay"
+    # for a single PriceYak-injected Google Fonts <link>; the Step 6d gate only
+    # covered newly-created listings, so a revise could re-introduce it.
+    #
+    # Fails OPEN on any error: a broken guard must not block legitimate revises.
+    try:
+        from policy_content_filter import sanitize_for_listing
+        _clean, _removed, _residual = sanitize_for_listing(new_description)
+        if _removed:
+            print(f"[POLICY] stripped {len(_removed)} external ref(s) from {item_id}: "
+                  f"{[r[:60] for r in _removed[:3]]}")
+            new_description = _clean
+        if _residual:
+            print(f"[POLICY][BLOCKED] {item_id}: external reference cannot be stripped "
+                  f"({[(k, h) for k, h, _ in _residual[:3]]}); refusing to write description")
+            return False
+    except Exception as _e:  # noqa: BLE001 -- guard must never break a revise
+        print(f"[POLICY][WARN] off-eBay guard skipped for {item_id}: {_e}")
     
     # Escape for XML/CDATA
     escaped_desc = escape_for_xml(new_description)
