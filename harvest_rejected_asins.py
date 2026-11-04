@@ -5,7 +5,7 @@ data/rejected_asins.txt, so listing_prefilter stops re-submitting them next cycl
 PriceYak GET /v0/account/{id}/requests -> each attempt has state, failure_reason,
 product.product_id. We record only reasons that will NEVER succeed on retry:
 
-    veromatic, veromatic_aplus   (VeRO-protected brand)
+    veromatic                    (VeRO-protected brand)
     banned_brand, banned_keyword, banned_product_id   (PriceYak blacklist hits)
     max_source_price             (Amazon price above our ceiling)
 
@@ -42,7 +42,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
                     handlers=[logging.FileHandler("ebay_ads_automation.log", encoding="utf-8"), logging.StreamHandler()])
 log = logging.getLogger(__name__)
 
-PERMANENT = {"veromatic", "veromatic_aplus", "banned_brand", "banned_keyword",
+PERMANENT = {"veromatic", "banned_brand", "banned_keyword",
              "banned_product_id", "max_source_price"}
 
 
