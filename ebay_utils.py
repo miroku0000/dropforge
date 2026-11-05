@@ -3076,8 +3076,26 @@ import ollama  # Import the ollama library
 import re  # CACHE_DIR_LLM For parsing the rating
 
 
-@cache(dir=CACHE_DIR_LLM, expiry=timedelta(days=30).total_seconds())
+# Minimum description length we will generate a title from. Below this the model
+# has nothing to work with and invents a product: on 2026-09-26..2026-11-04 an empty
+# description produced "Nike Air Max 90 Men's Running Shoes..." for 66 unrelated
+# listings. The guard lives OUTSIDE the @cache decorator on purpose -- a cached empty
+# key is shared by every item whose description failed to load, so one hallucination
+# would be re-served to all of them for the life of the entry.
+MIN_DESC_CHARS_FOR_TITLE = 80
+
+
 def get_llm_title(description: str, model_preset: str = None) -> str:
+    """Generate a title from `description`, refusing (uncached) on a thin description."""
+    if not description or len(description.strip()) < MIN_DESC_CHARS_FOR_TITLE:
+        print(f"[TITLE][SKIP] get_llm_title refused: description too thin "
+              f"({len((description or '').strip())} chars < {MIN_DESC_CHARS_FOR_TITLE}) -- not generating, not caching")
+        return ""
+    return _get_llm_title_cached(description, model_preset)
+
+
+@cache(dir=CACHE_DIR_LLM, expiry=timedelta(days=30).total_seconds())
+def _get_llm_title_cached(description: str, model_preset: str = None) -> str:
     """
     Generates a better listing title using a local Ollama model.
     Args:
@@ -3285,8 +3303,15 @@ def process_title(description: str, title: str, MIN_TITLE_RATING: int = 10) -> s
 
     # ---- 2. maybe generate a replacement -----------------------------------
     if original_rating < MIN_TITLE_RATING:
+        if not plain_desc or len(plain_desc) < MIN_DESC_CHARS_FOR_TITLE:
+            print(f"[TITLE][SKIP] description unavailable ({len(plain_desc)} chars) "
+                  f"-- keeping existing title")
+            return title
         print(f"Rating too low, generating new title...")
         new_title = get_llm_title(plain_desc)
+        if not new_title:
+            print("[TITLE][SKIP] generator returned nothing -- keeping existing title")
+            return title
         new_rating = rate_title_with_llm(new_title, plain_desc)
         # Ensure rating is an integer
         if not isinstance(new_rating, int):
