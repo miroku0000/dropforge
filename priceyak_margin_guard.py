@@ -64,7 +64,12 @@ STEP_POINTS = 3.0         # raise the floor by this many percentage points
 MAX_MARGIN_PCT = 30.0     # never push the floor above this
 COOLDOWN_DAYS = 3         # don't raise more than once per this many days
 MIN_NET_PCT = 8.0         # also raise when realized net AFTER ads falls under this % of revenue ...
-MIN_SALES_FOR_PCT = 3     # ... provided the window has at least this many sales (else too noisy)
+# ... provided the window is statistically meaningful. On 2026-11-04 this path fired on a
+# 4-sale / $409.80 window and moved tier-0 pricing across ~3,500 listings; one loss sale of
+# -$5.98 (lost on $8.38 of ad spend, not on margin) was enough to tip a 4-sale mean under 8%.
+# A store-wide price move needs a sample that can carry it: BOTH gates must pass.
+MIN_SALES_FOR_PCT = 15    # ... at least this many sales in the window ...
+MIN_REV_FOR_PCT = 2000.0  # ... AND at least this much revenue in the window
 DEFAULT_AD_RATE = 0.07    # fallback promoted-listings ad rate when no fresh ads report is available
 AD_REPORT_MAX_AGE_D = 3
 DOWNLOADS = os.path.expanduser("~/Downloads")
@@ -219,7 +224,17 @@ def main():
         log.info(f"  LOSS {r['id']}: rev ${r['revenue']:.2f} - cost ${r['cost']:.2f} "
                  f"- fees ${r['fees']:.2f} - ads ${r['ad']:.2f} = ${r['net_ads']:.2f}")
 
-    thin = n >= MIN_SALES_FOR_PCT and margin_ads_pct < MIN_NET_PCT
+    under_net = margin_ads_pct < MIN_NET_PCT
+    sample_ok = n >= MIN_SALES_FOR_PCT and total_rev >= MIN_REV_FOR_PCT
+    thin = under_net and sample_ok
+    if under_net and not sample_ok:
+        log.info(
+            "raise suppressed: net %.1f%% under the %.0f%% threshold but only %d sale(s) "
+            "/ $%.2f revenue in the %dd window (need >=%d sales AND >=$%.0f) -- sample too "
+            "thin to move store-wide pricing",
+            margin_ads_pct, MIN_NET_PCT, n, total_rev, args.days,
+            MIN_SALES_FOR_PCT, MIN_REV_FOR_PCT,
+        )
     losing_money = len(losses) >= MIN_LOSS_SALES or total_net_ads < 0 or thin
     summary = (f"{n} sales / {args.days}d: net ${total_net_ads:.2f} after ads ({margin_ads_pct:.1f}%; "
                f"{margin_pct:.1f}% before), {len(losses)} at a loss"
