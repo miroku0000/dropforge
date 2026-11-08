@@ -61,9 +61,9 @@ KNOB_COMMENTS = {
         "REM Clear to 0 when the reprice completes (see reprice_hold_state.json)."],
 }
 PLAN_BUFFER = 20   # keep the target this far under the PriceYak plan ceiling
-URLS_MIN, URLS_MAX = 200, 3000
+URLS_MIN, URLS_MAX = 300, 3000
 EBAY_QTY_FLOOR, EBAY_AMT_FLOOR = 800, 5000   # throttle below these monthly remainders
-RESERVE_AMOUNT = 3000   # keep >= this much eBay $ headroom untouched so PriceYak can still
+RESERVE_AMOUNT = 6000   # keep >= this much eBay $ headroom untouched so PriceYak can still
                         # revise prices UPWARD (an upward revise needs room under the selling
                         # limit); our own listing/growth automation must never consume it.
                         # $1,000 proved too thin: 2026-09-21 headroom hit $7.93 and every
@@ -129,6 +129,39 @@ def active_count():
                      "?count=1&include_inactive=false&accurate_count=true",
                      headers={"Authorization": "Bearer " + tok, "Accept": "*/*"}, timeout=60).json()
     return r.get("total_count", 0)
+
+
+def mean_listing_price():
+    """Real mean price of the ACTIVE book, in dollars, or None if unavailable.
+
+    The $-cap budget used to assume (MIN_PRICE + MAX_PRICE) / 2 -- the midpoint of
+    the scrape band. That is what we intend NEW listings to cost, not what the book
+    actually holds: on 2026-11-08 the band midpoint said $100 while the measured
+    mean was $133.84, so the budget overstated capacity by ~34% and the controller
+    kept spending headroom faster than it predicted. Measure it instead.
+    """
+    try:
+        tok = requests.post(f"https://www.priceyak.com/v0/account/{PY_ACCOUNT_ID}/api_login",
+                            json={"api_key": PY_API_KEY}, timeout=30).json()["token"]
+        hdr = {"Authorization": "Bearer " + tok, "Accept": "*/*"}
+        total = n = 0
+        off = 0
+        while off < 20000:
+            r = requests.get(f"https://www.priceyak.com/v0/account/{PY_ACCOUNT_ID}/listings",
+                             headers=hdr, params={"count": 200, "offset": off}, timeout=90)
+            if r.status_code != 200 or not r.text.strip().startswith("{"):
+                return None
+            rows = r.json().get("data", [])
+            if not rows:
+                break
+            for x in rows:
+                if x.get("active") and x.get("price"):
+                    total += x["price"]
+                    n += 1
+            off += 200
+        return (total / 100.0 / n) if n else None
+    except Exception:
+        return None
 
 
 def load_state():
@@ -221,11 +254,16 @@ def main():
     # headroom can hold. avg new-listing price ~ midpoint of the scrape band.
     dollar_line = ""
     if usable_amt is not None:
-        avg_price = (float(cfg.get("MIN_PRICE", 50)) + float(cfg.get("MAX_PRICE", 150))) / 2.0
+        measured = mean_listing_price()
+        if measured:
+            avg_price, avg_src = measured, "measured"
+        else:
+            avg_price = (float(cfg.get("MIN_PRICE", 50)) + float(cfg.get("MAX_PRICE", 150))) / 2.0
+            avg_src = "band midpoint (measure failed)"
         listings_budget = max(0.0, usable_amt) / avg_price
         urls_budget = listings_budget / (ASINS_PER_URL * LIST_SUCCESS_RATE)
-        dollar_line = (f"$-bound: ${max(0.0, usable_amt):,.0f} usable / ${avg_price:.0f} avg = "
-                       f"~{listings_budget:.0f} listings = ~{urls_budget:.0f} URLs")
+        dollar_line = (f"$-bound: ${max(0.0, usable_amt):,.0f} usable / ${avg_price:.0f} avg "
+                       f"({avg_src}) = ~{listings_budget:.0f} listings = ~{urls_budget:.0f} URLs")
         bound = _clamp(urls_budget, URLS_MIN, URLS_MAX)
         if new["MAX_URLS"] > bound:
             actions.append(f"$-cap bound -> MAX_URLS capped at {bound} (was heading to {new['MAX_URLS']})")
