@@ -59,7 +59,9 @@ STATE_FILE = "margin_guard_state.json"
 # --- tunables -------------------------------------------------------------
 WINDOW_DAYS = 14          # look-back for realized sales
 SOURCES = ["amazon", "walmart"]   # pricer sources whose floor we ratchet
-MIN_LOSS_SALES = 2        # this many money-losing sales triggers a raise
+MIN_LOSS_SALES = 2        # this many money-losing sales triggers a raise (still
+                          # subject to the MIN_SALES_FOR_PCT / MIN_REV_FOR_PCT
+                          # sample gate below -- see the trigger block in main)
 STEP_POINTS = 3.0         # raise the floor by this many percentage points
 MAX_MARGIN_PCT = 30.0     # never push the floor above this
 COOLDOWN_DAYS = 3         # don't raise more than once per this many days
@@ -224,18 +226,36 @@ def main():
         log.info(f"  LOSS {r['id']}: rev ${r['revenue']:.2f} - cost ${r['cost']:.2f} "
                  f"- fees ${r['fees']:.2f} - ads ${r['ad']:.2f} = ${r['net_ads']:.2f}")
 
-    under_net = margin_ads_pct < MIN_NET_PCT
+    # Every route to a store-wide raise now passes the same sample gate.
+    #
+    # The 2026-11-05 fix gated only the net-% route. On 2026-11-07 a standalone
+    # guard run logged "raise suppressed ... sample too thin" for that route and
+    # then raised anyway on the SAME 2-sale window, because the loss-count and
+    # negative-net routes sat ungated on the next line: amazon 20.7 -> 23.7,
+    # walmart 0.24 -> 0.27. Two money-losing sales out of two total sales is not
+    # evidence about 4,000 listings, whichever predicate notices it.
     sample_ok = n >= MIN_SALES_FOR_PCT and total_rev >= MIN_REV_FOR_PCT
+
+    under_net = margin_ads_pct < MIN_NET_PCT
+    loss_count = len(losses) >= MIN_LOSS_SALES
+    net_negative = total_net_ads < 0
     thin = under_net and sample_ok
-    if under_net and not sample_ok:
+
+    triggers = [name for name, fired in (
+        ("net-%% under %.0f%%" % MIN_NET_PCT, under_net),
+        ("%d+ loss sales" % MIN_LOSS_SALES, loss_count),
+        ("negative net after ads", net_negative),
+    ) if fired]
+
+    if triggers and not sample_ok:
         log.info(
-            "raise suppressed: net %.1f%% under the %.0f%% threshold but only %d sale(s) "
-            "/ $%.2f revenue in the %dd window (need >=%d sales AND >=$%.0f) -- sample too "
-            "thin to move store-wide pricing",
-            margin_ads_pct, MIN_NET_PCT, n, total_rev, args.days,
+            "raise suppressed [%s]: only %d sale(s) / $%.2f revenue in the %dd window "
+            "(need >=%d sales AND >=$%.0f) -- sample too thin to move store-wide pricing",
+            ", ".join(triggers), n, total_rev, args.days,
             MIN_SALES_FOR_PCT, MIN_REV_FOR_PCT,
         )
-    losing_money = len(losses) >= MIN_LOSS_SALES or total_net_ads < 0 or thin
+
+    losing_money = bool(triggers) and sample_ok
     summary = (f"{n} sales / {args.days}d: net ${total_net_ads:.2f} after ads ({margin_ads_pct:.1f}%; "
                f"{margin_pct:.1f}% before), {len(losses)} at a loss"
                + (f"; UNDER {MIN_NET_PCT:.0f}% floor" if thin else ""))
