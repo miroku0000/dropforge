@@ -689,7 +689,7 @@ echo "Max listings enforcement complete"
 
 REM Step 16: Daily P&L Report
 echo/
-echo [STEP 16] Generating daily P&L report...
+echo [STEP 16] Generating daily P^&L report...
 python ai_daily_pnl.py
 if errorlevel 1 (
     echo [WARNING] P&L report had issues
@@ -702,7 +702,7 @@ REM refreshes the transactions tab so COGS auto-computes, computes crawlbase fro
 REM Account-API usage x $/1000 rate, writes priceyak + formulas. Re-upload the
 REM xlsx (or keep it in a Drive-synced folder) to sync the online sheet.
 echo/
-echo [STEP 16b] Updating monthly P&L workbook (complete months through last month)...
+echo [STEP 16b] Updating monthly P^&L workbook (complete months through last month)...
 python update_pnl.py
 if errorlevel 1 (
     echo [WARNING] Monthly P&L update had issues

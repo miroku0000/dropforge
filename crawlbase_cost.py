@@ -106,7 +106,8 @@ def record_current(product=PRODUCT):
     data = load()
     try:
         cm = (fetch_account(product) or {}).get("currentMonth") or {}
-        success = int(cm.get("totalSuccess") or 0)
+        # The Account API returns thousands-separated strings ("2,023").
+        success = int(str(cm.get("totalSuccess") or 0).replace(",", ""))
         due = float(cm.get("totalDue") or 0)
         now = datetime.datetime.now(PAC)
         key = f"{now.year}-{now.month:02d}"

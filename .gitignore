@@ -141,3 +141,6 @@ Thumbs.db
 # PriceYak pricer config backups (data)
 priceyak_pricer_backups/
 margin_guard_state.json
+
+# Extra persistent browser profiles (UPS etc.)
+.playwright_profile_*/
