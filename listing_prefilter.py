@@ -13,6 +13,9 @@ Drops an ASIN when it is:
                    Populated by harvest_rejected_asins.py from /requests history.
   - duplicate    : already an ACTIVE PriceYak listing (live dedup; needs token).
   - dup_in_batch : repeated within the same submit call.
+  - policy_quarantine : on data/policy_quarantine_asins.txt -- listing text carried
+                   off-eBay content (external link / contact info) that could not
+                   be redacted. See ai_ebay_policy_gate.py.
   - pest_asin    : on data/pest_asins.txt -- a known pesticide / pool-chemical
                    ASIN. Separate from blacklist.txt so the pesticide ledger
                    survives independently of PriceYak blacklist syncs, and so
@@ -53,6 +56,9 @@ REJECTED_FILE = os.path.join(DATA_DIR, "rejected_asins.txt")
 # listings respectively, so any prefix rule would block real inventory and still
 # miss most pesticides. An exact-match ledger is the only ASIN signal that works.
 PEST_ASIN_FILE = os.path.join(DATA_DIR, "pest_asins.txt")
+# ASINs whose listing text carried off-eBay content we could not safely redact
+# (external sales link, contact details). Written by ai_ebay_policy_gate.py.
+POLICY_QUARANTINE_FILE = os.path.join(DATA_DIR, "policy_quarantine_asins.txt")
 # ASINs whose listing was ended by the weekly price cull for sitting far above
 # the eBay market while never selling (ai_ebay_price_competitiveness --end-above,
 # airotate Step 0-PRICE). Without this the loop never closed: the cull ended the
@@ -103,6 +109,20 @@ def load_pest_asins():
     return _load_set(PEST_ASIN_FILE)
 
 
+def load_policy_quarantine():
+    """ASINs quarantined by ai_ebay_policy_gate.py for un-redactable off-eBay
+    content (external sales links, contact details, 'visit our website'). The
+    file is TAB-annotated (asin<TAB>date<TAB>reason), so take the first field."""
+    s = set()
+    if os.path.exists(POLICY_QUARANTINE_FILE):
+        with open(POLICY_QUARANTINE_FILE, "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln and not ln.startswith("#"):
+                    s.add(ln.split("\t")[0].strip().upper())
+    return s
+
+
 def load_overpriced():
     return _load_set(OVERPRICED_FILE)
 
@@ -149,12 +169,14 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
     bl = load_blacklist()
     rej = load_rejected()
     pest = load_pest_asins()
+    quarantined = load_policy_quarantine()
     overpriced = load_overpriced()
     titles = titles or {}
     act = active_asins(token) if (use_active and token) else set()
     kept, seen = [], set()
     dropped = {"blacklisted": [], "known_reject": [], "duplicate": [], "dup_in_batch": [],
-               "pest_asin": [], "pest_title": [], "overpriced": []}
+               "pest_asin": [], "pest_title": [], "overpriced": [],
+               "policy_quarantine": []}
     for a in asins:
         if not a:
             continue
@@ -167,6 +189,8 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
             dropped["blacklisted"].append(a)
         elif u in pest:
             dropped["pest_asin"].append(a)
+        elif u in quarantined:
+            dropped["policy_quarantine"].append(a)
         elif titles.get(a) and _is_pest_title(titles[a]):
             dropped["pest_title"].append(a)
         elif u in rej:
