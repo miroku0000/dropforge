@@ -25,7 +25,7 @@ in ~/Downloads (download via ai_ebay_download_automagical.py ebay_ads_report_7da
 Usage:
     python ai_ebay_adrate_controller.py --dry-run
     python ai_ebay_adrate_controller.py
-    python ai_ebay_adrate_controller.py --roas-floor 7 --max-cap 15 --min-cap 5 --step 2
+    python ai_ebay_adrate_controller.py --roas-floor 12.5 --max-cap 8 --min-cap 5 --step 2
 """
 
 import os
@@ -106,8 +106,10 @@ def set_cap(token, cap_pct):
 
 def main():
     ap = argparse.ArgumentParser(description="Auto-manage the automagical Promoted Listings ad rate cap")
-    ap.add_argument("--roas-floor", type=float, default=7.0, help="Min ROAS to keep raising (default 7.0 = ~14%% rate)")
-    ap.add_argument("--max-cap", type=float, default=15.0)
+    # 2026-10-21: ~17% gross margin before ads; a 14% cap left 5% after ads.
+    # Cap ads at 8% (ROAS floor 12.5 = 1/8%) so ad spend can't eat the margin.
+    ap.add_argument("--roas-floor", type=float, default=12.5, help="Min ROAS to keep raising (default 12.5 = 8%% rate)")
+    ap.add_argument("--max-cap", type=float, default=8.0)
     ap.add_argument("--min-cap", type=float, default=5.0)
     ap.add_argument("--step", type=float, default=2.0)
     ap.add_argument("--min-sales", type=int, default=5, help="Min promoted sales in report to act (default 5)")
@@ -138,7 +140,10 @@ def main():
     constrained = eff >= cap - 0.5
     log.info("effective_rate=%.1f%% roas=%.1fx cap=%.1f%% (%s) constrained=%s", eff, roas, cap, strat, constrained)
 
-    if roas < args.roas_floor:
+    if cap > args.max_cap:
+        new = args.max_cap
+        action = "CLAMP (cap {:.1f} > max {:.1f})".format(cap, args.max_cap)
+    elif roas < args.roas_floor:
         new = max(args.min_cap, cap - args.step)
         action = "LOWER (roas {:.1f} < floor {:.1f})".format(roas, args.roas_floor)
     elif constrained and roas >= args.roas_floor:
