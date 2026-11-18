@@ -43,6 +43,41 @@ def safe_screenshot(page, path, full_page=False, timeout=10000):
         return False
 
 
+def clear_overlays(page):
+    """Dismiss Seller Hub coach marks ("Got it" popups, guided-tour tourtips).
+    They intercept pointer events, so a Download click times out on every retry
+    and the report loops for hours (airotate Steps 0c/0e, 2026-10-20)."""
+    for btn in page.locator("button:has-text('Got it')").all():
+        try:
+            if btn.is_visible(timeout=500):
+                btn.click(timeout=3000)
+                log.info("Dismissed 'Got it' popup")
+        except Exception:
+            pass
+    try:
+        removed = page.evaluate(
+            "() => { const els = document.querySelectorAll('.tourtip, [class*=tourtip]');"
+            " els.forEach(e => e.remove()); return els.length; }")
+        if removed:
+            log.info("Removed %d tourtip overlay element(s)", removed)
+    except Exception:
+        pass
+
+
+def click_for_download(page, loc, timeout=30000):
+    """Click `loc` and return the resulting Download. Clears overlays first; if
+    the pointer click is still intercepted, falls back to a DOM click."""
+    clear_overlays(page)
+    try:
+        with page.expect_download(timeout=timeout) as download_info:
+            loc.click(timeout=10000)
+    except Exception as e:
+        log.info("Normal click failed (%s); trying JS click", type(e).__name__)
+        with page.expect_download(timeout=timeout) as download_info:
+            loc.evaluate("e => e.click()")
+    return download_info.value
+
+
 def _find_chrome():
     """Find the Chrome executable on Windows."""
     candidates = [

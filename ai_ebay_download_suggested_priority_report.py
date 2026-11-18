@@ -14,7 +14,7 @@ import os
 import logging
 from datetime import datetime
 from playwright.sync_api import sync_playwright
-from playwright_browser import launch_ebay_browser, safe_screenshot
+from playwright_browser import launch_ebay_browser, safe_screenshot, click_for_download
 
 logging.basicConfig(
     level=logging.INFO,
@@ -165,9 +165,7 @@ def download_suggested_priority_report(campaign_id=CAMPAIGN_ID):
                     if loc.is_visible(timeout=1000):
                         log.info(f"Found download element: {selector}")
                         try:
-                            with page.expect_download(timeout=30000) as download_info:
-                                loc.click()
-                            download = download_info.value
+                            download = click_for_download(page, loc)
                             today = datetime.now().strftime("%Y%m%d")
                             filename = f"Suggested Priority_Listing_{today}.csv"
                             save_path = os.path.join(DOWNLOAD_DIR, filename)

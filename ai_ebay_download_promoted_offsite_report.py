@@ -14,7 +14,7 @@ import sys
 import logging
 from datetime import datetime
 from playwright.sync_api import sync_playwright
-from playwright_browser import launch_ebay_browser
+from playwright_browser import launch_ebay_browser, click_for_download
 
 logging.basicConfig(
     level=logging.INFO,
@@ -122,9 +122,7 @@ def download_promoted_offsite_report(campaign_id=CAMPAIGN_ID):
                     if loc.is_visible(timeout=1000):
                         log.info(f"Found download element: {selector}")
                         try:
-                            with page.expect_download(timeout=30000) as download_info:
-                                loc.click()
-                            download = download_info.value
+                            download = click_for_download(page, loc)
                             now = datetime.now()
                             date_part = now.strftime("%m_%d_%Y, %H_%M")
                             today = now.strftime("%Y%m%d")

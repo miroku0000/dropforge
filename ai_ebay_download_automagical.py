@@ -18,7 +18,7 @@ import sys
 import logging
 from datetime import datetime
 from playwright.sync_api import sync_playwright
-from playwright_browser import launch_ebay_browser, safe_screenshot
+from playwright_browser import launch_ebay_browser, safe_screenshot, click_for_download
 
 logging.basicConfig(
     level=logging.INFO,
@@ -195,9 +195,7 @@ def generate_report(campaign_id=CAMPAIGN_ID, days_back=14):
                         log.info(f"Found download element: {selector}")
                         # Set up download listener and click
                         try:
-                            with page.expect_download(timeout=30000) as download_info:
-                                loc.click()
-                            download = download_info.value
+                            download = click_for_download(page, loc)
                             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
                             filename = f"automagical_Listing_ads_report_{days_back}d_{ts}.csv"
                             save_path = os.path.join(DOWNLOAD_DIR, filename)
@@ -209,7 +207,7 @@ def generate_report(campaign_id=CAMPAIGN_ID, days_back=14):
                             log.warning(f"Download attempt failed with {selector}: {dl_err}")
                             continue
 
-                log.info(f"Waiting for download link... (attempt {attempt + 1}/12)")
+                log.info(f"Waiting for download link... (attempt {attempt + 1}/360)")
                 page.wait_for_timeout(5000)
 
             if not download_clicked:
