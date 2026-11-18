@@ -221,6 +221,24 @@ def extract_asin_prices_from_browse_page(html: str) -> dict:
                 prices[asin] = p
     return prices
 
+def extract_asin_titles_from_browse_page(html: str) -> dict:
+    """Map ASIN -> card title on a browse/search page (h2 text, else the image
+    alt). Used with the card price by the eBay market gate."""
+    soup = BeautifulSoup(html, "html.parser")
+    titles = {}
+    for card in soup.find_all(attrs={"data-asin": True}):
+        asin = (card.get("data-asin") or "").strip()
+        if len(asin) != 10 or asin in titles:
+            continue
+        h2 = card.find("h2")
+        t = h2.get_text(" ", strip=True) if h2 else ""
+        if not t:
+            img = card.find("img", alt=True)
+            t = (img.get("alt") or "").strip() if img else ""
+        if t:
+            titles[asin] = t
+    return titles
+
 def is_product_page(url: str) -> bool:
     """Check if URL is likely a product page"""
     return bool(extract_amazon_asin(url))
@@ -338,7 +356,16 @@ def main():
             return sys.argv[i + 1]
         print(f"[WARNING] {sys.argv[i]} given without a value -- ignoring it")
         return None
+    # eBay market gate (market_gate.py): drop candidates whose projected eBay
+    # price is more than gate_ratio x the median comparable eBay offer.
+    # OPT-IN (--market-gate). The 2026-11-17 full-store scan found the title-match
+    # ratio does not predict views or sales, so it must not filter by default.
+    use_gate = '--market-gate' in sys.argv
+    gate_ratio = None
+    gate_totals = {}
     for i, arg in enumerate(sys.argv):
+        if arg == '--gate-ratio' and _val(i) is not None:
+            gate_ratio = float(_val(i))
         if arg == '--min-price' and _val(i) is not None:
             min_price = float(_val(i))
         if arg == '--max-price' and _val(i) is not None:
@@ -353,6 +380,17 @@ def main():
         # Upper bound keeps new inventory in the cap-efficient band -- the store is
         # bound by eBay's total-listed-value limit, so cheap items = more listings.
         print(f"Maximum price filter: ${max_price:.0f}")
+
+    market_gate = None
+    if use_gate:
+        try:
+            import market_gate
+            if gate_ratio is None:
+                gate_ratio = market_gate.DEFAULT_RATIO
+            print(f"eBay market gate: drop if projected eBay price > {gate_ratio}x median comparable")
+        except Exception as e:  # never let the gate break scraping
+            print(f"eBay market gate unavailable ({e}); scraping without it")
+            market_gate = None
 
     # Initialize batch manager
     batch_manager.cleanup_files()
@@ -428,6 +466,20 @@ def main():
                         print(f"✗ Skipped (pre-filter): {details['asin']}")
                         continue
 
+                    if market_gate:
+                        try:
+                            pp = float(details["price"])
+                        except (TypeError, ValueError):
+                            pp = None
+                        kept, counts = market_gate.filter_asins(
+                            [details["asin"]], {details["asin"]: pp},
+                            {details["asin"]: details.get("title")}, ratio=gate_ratio)
+                        for k, v in counts.items():
+                            gate_totals[k] = gate_totals.get(k, 0) + v
+                        if not kept:
+                            print(f"✗ Skipped (market gate: {market_gate.describe(counts)}): {details['title'][:50]}...")
+                            continue
+
                     # Save to individual file
                     output_file = os.path.join(AMAZON_DIR, f"{details['asin']}.json")
                     with open(output_file, "w") as f:
@@ -453,8 +505,8 @@ def main():
                 # Shakers) can't carry an rh= price filter in the URL, so enforce
                 # the band here using each card's listed price. ASINs whose price
                 # can't be read are let through (parity with the product-page gate).
+                card_prices = extract_asin_prices_from_browse_page(html) if asins else {}
                 if asins and (min_price > 0 or max_price > 0):
-                    card_prices = extract_asin_prices_from_browse_page(html)
                     before = len(asins)
                     asins = [a for a in asins
                              if card_prices.get(a) is None
@@ -468,6 +520,16 @@ def main():
                 # Drop blacklisted / known-permanent-reject ASINs before enqueue.
                 if asins:
                     asins = _prefilter_asins(asins)
+
+                # eBay market gate, last: it spends eBay Browse quota, so only
+                # on candidates that survived the free filters above.
+                if asins and market_gate:
+                    before = len(asins)
+                    asins, counts = market_gate.filter_asins(
+                        asins, card_prices, extract_asin_titles_from_browse_page(html), ratio=gate_ratio)
+                    for k, v in counts.items():
+                        gate_totals[k] = gate_totals.get(k, 0) + v
+                    print(f"  Market gate: kept {len(asins)}/{before} ({market_gate.describe(counts)})")
 
                 if asins:
                     print(f"✓ Browse page: Found {len(asins)} products")
@@ -514,6 +576,8 @@ def main():
     print(f"Successfully processed: {len(successful_urls)} URLs")
     print(f"Failed: {len(failed_urls)} URLs")
     print(f"Total ASINs extracted: {total_asins_extracted}")
+    if market_gate:
+        print(f"Market gate totals: {market_gate.describe(gate_totals) or 'nothing judged'}")
     print(f"Items ready for upload: {status['items_pending'] if status else 0}")
     print("="*50)
 
