@@ -6,6 +6,7 @@ transactions tab so COGS auto-computes. Intended to run from airotate.bat.
 Per month it writes on the `profit` tab:
   - Revenue + net sales  (scraped from the eBay Sales dashboard)
   - priceyak  (plan fee: 156.75/mo through 2026-08, 228.00/mo from 2026-09)
+  - ebay store subscription (59.99/mo)
   - month-header date, and COGS / total Expenses / profit FORMULAS
 crawlbase is left for you to fill (usage-based, no API). COGS comes from the
 transactions tab, which this refreshes with actual PriceYak costs.
@@ -43,7 +44,12 @@ def priceyak_fee(year, month):
     return PRICEYAK_FEE_5000 if (year, month) >= PRICEYAK_5000_START else PRICEYAK_FEE
 
 
-ROW = {"date": 1, "rev": 2, "net": 3, "py": 7, "cb": 8, "cogs": 9, "total": 12, "profit": 14}
+# eBay Store subscription, billed monthly (owner-supplied 2026-11-18). Applied to
+# every month this script fills; if the plan changes, date it like the PriceYak fee.
+EBAY_STORE_FEE = 59.99
+
+ROW = {"date": 1, "rev": 2, "net": 3, "py": 7, "cb": 8, "cogs": 9, "ebay_sub": 11,
+       "total": 12, "profit": 14}
 
 
 def target_months(today):
@@ -125,7 +131,9 @@ def main():
         if cb is not None:
             _set(pr, ROW["cb"], c, cb, prev)
         _set(pr, ROW["cogs"], c, COGS_FORMULA.format(c=L), prev)
-        _set(pr, ROW["total"], c, f"=sum({L}{ROW['py']}:{L}{ROW['cb']+2})", prev)
+        pr.cell(ROW["ebay_sub"], 1).value = "ebay store subscription"
+        _set(pr, ROW["ebay_sub"], c, EBAY_STORE_FEE, prev)
+        _set(pr, ROW["total"], c, f"=sum({L}{ROW['py']}:{L}{ROW['ebay_sub']})", prev)
         _set(pr, ROW["profit"], c, f"={L}{ROW['net']}-{L}{ROW['total']}", prev)
         print(f"  {year}-{mo:02d} -> col {L}: rev={e.get('revenue')} net={e.get('net_sales')} (COGS/total/profit=formula)")
 
