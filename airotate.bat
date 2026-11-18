@@ -166,12 +166,16 @@ if errorlevel 1 (
     echo [WARNING] Cap reclaim had issues, continuing...
 )
 
-REM Step 0-PRICE (Sundays only): sample listings vs the eBay market and end
-REM never-sold ones priced >=1.5x the median comparable offer (undercut by >=90%%
-REM of >=8 competitors). Those never convert and just hold $-cap.
+REM Step 0-PRICE (Sundays only): sample listings vs the eBay market. REPORT ONLY.
+REM It used to end never-sold listings priced >=1.5x the median comparable
+REM (--end-above 1.5). A full-store scan on 2026-11-17 (2,245 listings) showed that
+REM ratio predicts neither sales nor page views -- title-keyword comparables match
+REM the product type, not the product -- so the cull was ending listings at random
+REM and banning their ASINs. Re-add --end-above only after the match is tightened
+REM and re-validated (see market_gate.py).
 echo/
-echo [STEP 0-PRICE] Weekly price-competitiveness check (ends never-sold overpriced)...
-python ai_ebay_price_competitiveness.py --weekly --sample 300 --end-above 1.5
+echo [STEP 0-PRICE] Weekly price-competitiveness check (report only)...
+python ai_ebay_price_competitiveness.py --weekly --sample 300
 if errorlevel 1 (
     echo [WARNING] Price competitiveness check had issues, continuing...
 )
