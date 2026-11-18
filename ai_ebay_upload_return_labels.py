@@ -30,6 +30,7 @@ from playwright.sync_api import sync_playwright
 from playwright_browser import launch_ebay_browser
 
 import ebay_utils
+import return_label_address as addrgate
 from ai_priceyak_start_returns import py_browser_fetch
 
 try:
@@ -409,6 +410,46 @@ def main():
                     print(f"  download failed: {e}")
                     rec["last_download_error"] = str(e)[:200]
                     continue
+
+                # --- destination-address gate (CHANGE ORDER 2026-11-06-ADDRGATE) ---
+                # Return 5330430979 shipped to a residential apartment, was never
+                # delivered, and cost $91.07. Nothing reaches the buyer until the
+                # SHIP TO block has been read off the label and checked.
+                verdict, gdetail = addrgate.gate(ebay_rid, pdf_path)
+                print("  " + addrgate.describe(verdict, gdetail))
+                rec["address_check"] = {
+                    "verdict": verdict,
+                    "checked_at": gdetail.get("checked_at"),
+                    "extracted": gdetail.get("extracted"),
+                    "standardized": (gdetail.get("usps") or {}).get("standardized"),
+                    "zip4": (gdetail.get("usps") or {}).get("zip4"),
+                    "validator": "usps-zip-lookup + census-geocoder",
+                    "destination_kind": gdetail.get("destination_kind"),
+                    "note": gdetail.get("note"),
+                }
+                if verdict not in addrgate.PASSING:
+                    print(f"  [ADDRGATE] UPLOAD BLOCKED ({verdict}) -- label quarantined, "
+                          f"not sent to the buyer. Review before releasing.")
+                    rec["label_blocked_by_address_gate"] = verdict
+                    rec["label_blocked_at"] = datetime.now().isoformat(timespec="seconds")
+                    # Unconditional: alert_if_deadline_near() only speaks when
+                    # eBay's clock is nearly up, so on its own a block raised on
+                    # day 1 of a 30-day window would sit silent. A held label is
+                    # a same-day decision for Randy, not a deadline problem.
+                    notify_send(
+                        f"Return label BLOCKED ({verdict}) -- eBay return {ebay_rid}",
+                        addrgate.describe(verdict, gdetail)
+                        + f"  Buyer {rec.get('buyer') or '?'}. Label quarantined, NOT sent. "
+                          "Review data/return_label_address_checks.json before releasing.",
+                        priority="high",
+                        tags="warning",
+                    )
+                    alert_if_deadline_near(
+                        rec, ebay_rid,
+                        f"Return label BLOCKED by address gate ({verdict}): "
+                        f"{gdetail.get('note') or 'see return_label_address_checks.json'}")
+                    continue
+                rec.pop("label_blocked_by_address_gate", None)
 
                 ok, msg = ebay_upload_label_to_return(ebay_rid, pdf_path,
                                                       tracking=info.get("tracking"))
