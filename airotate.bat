@@ -267,6 +267,17 @@ if errorlevel 1 (
     echo [WARNING] PriceYak order monitor had issues, continuing...
 )
 
+REM Step 0-DEF: Defect guard. 4 defects / 241 transactions on 2026-11-20; a 5th
+REM is Below Standard. Pages on any open item-not-received inquiry, escalated
+REM case or buyer cancel request (returns are covered by 0-RET-*) while there is
+REM still time to resolve it, and when the projected defect count rises. Read-only.
+echo/
+echo [STEP 0-DEF] Checking open eBay disputes and defect count...
+python ai_ebay_defect_guard.py
+if errorlevel 1 (
+    echo [WARNING] Defect guard had issues, continuing...
+)
+
 REM Step 0-CMT: Auto-set PriceYak order comments -- "delivered" for delivered
 REM (non-returned, non-external) orders, "ETA M/D/YYYY" for in-transit ones.
 REM Only touches empty/own comments; never clobbers manual notes.
