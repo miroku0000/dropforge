@@ -262,10 +262,57 @@ def _selftest():
     return 0
 
 
+def _setup_telegram(token):
+    """One-step Telegram setup: check the token, find the chat id from the
+    message you sent the bot, write both to notify_config.txt, send a test.
+
+    Before running: in Telegram, message @BotFather -> /newbot -> copy the
+    token; then open your new bot and send it any message (a bot cannot write
+    to you until you have written to it)."""
+    api = f"https://api.telegram.org/bot{token}"
+    try:
+        me = requests.get(api + "/getMe", timeout=15).json()
+    except Exception as e:
+        print("could not reach Telegram:", e)
+        return 2
+    if not me.get("ok"):
+        print("Telegram rejected that token:", me.get("description"))
+        return 2
+    bot = me["result"].get("username")
+    upd = requests.get(api + "/getUpdates", timeout=15).json().get("result") or []
+    chats = [(u.get("message") or u.get("edited_message") or {}).get("chat") for u in upd]
+    chats = [c for c in chats if c and c.get("type") == "private"]
+    if not chats:
+        print(f"Token OK (bot @{bot}), but nobody has messaged it yet.")
+        print(f"Open https://t.me/{bot}, press Start (or send any message), then rerun this.")
+        return 1
+    chat = chats[-1]
+    keep = []
+    if os.path.exists(CONFIG_FILE):
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            keep = [ln.rstrip("\n") for ln in f
+                    if not ln.strip().startswith(("telegram_token=", "telegram_chat_id="))]
+    keep += [f"telegram_token={token}", f"telegram_chat_id={chat['id']}"]
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        f.write("\n".join(keep) + "\n")
+    r = requests.post(api + "/sendMessage", timeout=15,
+                      data={"chat_id": chat["id"],
+                            "text": "eBay store alerts are now connected to this chat."})
+    print(f"Saved to {CONFIG_FILE}: bot @{bot} -> chat with {chat.get('first_name') or chat['id']}. "
+          f"Test message HTTP {r.status_code}.")
+    return 0 if r.status_code < 300 else 1
+
+
 if __name__ == "__main__":
     import sys
     if "--selftest" in sys.argv:
         sys.exit(_selftest())
+    if "--setup-telegram" in sys.argv:
+        i = sys.argv.index("--setup-telegram")
+        if len(sys.argv) <= i + 1:
+            print("usage: python notify.py --setup-telegram <bot token from @BotFather>")
+            sys.exit(2)
+        sys.exit(_setup_telegram(sys.argv[i + 1]))
     t = sys.argv[1] if len(sys.argv) > 1 else "test"
     m = sys.argv[2] if len(sys.argv) > 2 else "notify.py test message"
     print("delivered to a push channel:" , send(t, m))
