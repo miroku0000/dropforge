@@ -40,6 +40,24 @@ would just shrink the store at random. Title-keyword comparables are too loose
 (they match the product *type*, not the product). Turn this on only after the
 comparable match is tightened (GTIN / brand+model) and re-validated the same way.
 
+RE-VALIDATED WITH EXACT MATCHES 2026-11-20 -- still no gate. 1,728 listings were
+matched to the SAME product via Browse get_item (GTIN, else brand+MPN), then
+search by gtin= / "brand mpn", own listings excluded, shipping added:
+
+    our price vs cheapest same item   listings  ever sold  views/30d  views per 1k imp
+    no other seller                     403       0.5%       5.8          25
+    we are cheapest                      61       1.6%       5.9          20
+    up to 15% above                      68       2.9%       4.9          21
+    15-40% above                        269       1.5%       6.4          21
+    > 40% above                         442       1.1%       6.2          16
+    no GTIN/MPN to match on             483       2.7%       6.6          22
+
+72% of listings are matchable and 49% have a same-product competitor (median
+listing sits 43% above the cheapest one), but views do not follow the ratio
+and only 28 sampled listings have ever sold -- too few to tell buckets apart.
+Also a scrape-time gate cannot use this match: an Amazon search card carries no
+GTIN. Revisit when there are a few hundred sales to validate against.
+
 CLI (read-only):
     python market_gate.py --stats                 # cache verdict counts
     python market_gate.py B0XXXXXXX 59.99 "title" # judge one candidate
