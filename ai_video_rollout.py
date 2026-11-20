@@ -11,6 +11,21 @@ PRIORITISATION (tiers, highest value first)
     4  everything else, by impressions
     9  no traffic data yet (newest listings)
 
+QUEUE -- rebuilt from the LIVE store every run (changed 2026-11-20)
+    The queue used to come from data/video_experiment_baseline.json, a snapshot of
+    the 3,309 listings active on 2026-09-22. The store turns over in weeks, so by
+    November 1,131 attempts hit "You are not allowed to revise ended listings", the
+    snapshot ran dry on 2026-11-09 and the step did nothing for 11 days while only
+    58 of 3,755 active listings carried a video. Now each run asks PriceYak for the
+    active listings and joins the newest traffic report for priority.
+
+    What is known about an ASIN is reused when it comes back under a new item id:
+      * "no video on Amazon"  -> not re-fetched for NO_VIDEO_TTL_DAYS
+      * an uploaded video     -> re-attached if eBay still has it (unattached
+                                 videos expire after 30 days), else re-uploaded
+                                 from the MP4 kept in data/videos
+    so a relisted product costs no Crawlbase call and no remux.
+
 CONTROL GROUP -- why it exists
     The question is "does eBay preferentially surface listings that have video?".
     Comparing video listings against ASINs that HAVE NO VIDEO answers a different
@@ -36,6 +51,9 @@ Usage:
 
 import os
 import re
+import io
+import csv
+import glob
 import html
 import hashlib
 import json
@@ -58,6 +76,11 @@ BASELINE = os.path.join(DATA_DIR, "video_experiment_baseline.json")
 ROLLOUT_STATE = os.path.join(DATA_DIR, "video_rollout_state.json")
 QUOTA_MARKERS = ("exceeded usage limit", "call usage limit")
 HOLDOUT_DEFAULT = 20
+NO_VIDEO_TTL_DAYS = 60     # re-check an ASIN that had no usable video after this long
+MAX_TRIES = 3              # transient failures (exceptions, quota) are retried this often
+RETRY_PREFIXES = ("EXC ", "createVideo", "remux failed", "attach failed: Your application",
+                  "attach failed: System error")
+ASIN_RE = re.compile(r"^B0[A-Z0-9]{8}$")
 
 
 def arm_for(item_id, holdout_pct):
@@ -100,17 +123,104 @@ def load_json(p, default):
     return json.load(open(p)) if os.path.exists(p) else default
 
 
+def _num(x):
+    try:
+        return float(str(x).replace(",", "").replace("%", "").strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+def traffic_now():
+    """{item_id: {impr, clicks, sold_31d}} from the newest traffic report, or {}."""
+    files = glob.glob(os.path.join(os.path.expanduser("~"), "Downloads",
+                                   "eBay-ListingsTrafficReport-*.csv"))
+    if not files:
+        return {}
+    try:
+        raw = open(max(files, key=os.path.getmtime), encoding="utf-8-sig").read()
+        raw = raw[raw.index("Listing title,"):]
+        out = {}
+        for r in csv.DictReader(io.StringIO(raw)):
+            iid = (r.get("eBay item ID") or "").replace('="', "").replace('"', "").strip()
+            if iid:
+                out[iid] = {"impr": _num(r.get("Total impressions")),
+                            "clicks": _num(r.get("Total page views")),
+                            "sold_31d": _num(r.get("Quantity sold"))}
+        return out
+    except Exception as e:
+        log.warning("traffic report unreadable (%s) -- queueing without priority data", e)
+        return {}
+
+
+def active_listings():
+    """{item_id: {asin, title, price}} for every active Amazon-sourced listing."""
+    from ai_ebay_remove_oos_listings import py_login, fetch_active_listings
+    out = {}
+    for l in fetch_active_listings(py_login()):
+        iid, asin = str(l.get("itemid") or ""), str(l.get("seller_sku") or "").strip().upper()
+        if iid and ASIN_RE.match(asin):
+            out[iid] = {"asin": asin, "title": l.get("title"),
+                        "price": (l.get("price") or 0) / 100.0}
+    return out
+
+
+def asin_knowledge(state):
+    """What earlier runs learned per ASIN, so a relisted product is not redone."""
+    know = {}
+    for st in state.values():
+        asin = st.get("asin")
+        if not asin:
+            continue
+        k = know.setdefault(asin, {})
+        if st.get("pick") and not k.get("pick"):
+            k["pick"] = st["pick"]
+        if st.get("file") and os.path.exists(st["file"]):
+            k["file"] = st["file"]
+        if st.get("video_id"):
+            k.setdefault("video_ids", []).append(st["video_id"])
+        if (st.get("outcome") or "").startswith("skipped: no video"):
+            q = st.get("queued_at") or ""
+            if q > k.get("no_video_at", ""):
+                k["no_video_at"] = q
+    return know
+
+
+def _retryable(st):
+    return ((st.get("outcome") or "").startswith(RETRY_PREFIXES)
+            and st.get("tries", 1) < MAX_TRIES)
+
+
 def build_queue(state):
-    base = load_json(BASELINE, {"listings": {}})["listings"]
+    """Active listings that still need a decision, best prospects first.
+    Listings whose ASIN is already known to have no video are settled here, for free
+    (returned separately; the caller saves them only on a real run)."""
+    listings = active_listings()
+    traffic = traffic_now()
+    know = asin_knowledge(state)
     pilot = load_json(vp.STATE_FILE, {})
-    seen = set(state) | set(pilot)
-    rows = []
-    for iid, v in base.items():
-        if iid in seen or not v.get("asin"):
+    cutoff = (datetime.datetime.now() - datetime.timedelta(days=NO_VIDEO_TTL_DAYS)).isoformat()
+    rows, settled = [], {}
+    for iid, l in listings.items():
+        if iid in pilot or (iid in state and not _retryable(state[iid])):
+            continue
+        v = dict(l)
+        v.update(traffic.get(iid) or {"impr": None, "clicks": 0, "sold_31d": 0})
+        k = know.get(l["asin"]) or {}
+        if iid not in state and not k.get("pick") and k.get("no_video_at", "") > cutoff:
+            settled[iid] = {"asin": l["asin"], "tier": tier(v), "title": l.get("title"),
+                            "baseline": {"impr": v.get("impr"), "clicks": v.get("clicks"),
+                                         "sold_31d": v.get("sold_31d"), "price": v.get("price")},
+                            "queued_at": k["no_video_at"], "n_videos": 0,
+                            "outcome": "skipped: no video (known ASIN)"}
             continue
         rows.append((tier(v), -(v.get("clicks") or 0), -(v.get("impr") or 0), iid, v))
     rows.sort()
-    return rows
+    with_video = sum(1 for i in listings if (state.get(i) or {}).get("outcome") == "attached")
+    reusable = sum(1 for r in rows if (know.get(r[4]["asin"]) or {}).get("pick"))
+    print("active listings %d | carrying a video %d | queued %d (%d with a video already "
+          "known) | known no-video %d" % (len(listings), with_video, len(rows), reusable,
+                                          len(settled)))
+    return rows, settled
 
 
 def main():
@@ -131,8 +241,11 @@ def main():
             print("   %-28s %4d" % (k, n))
         return
 
-    queue = build_queue(state)
+    queue, settled = build_queue(state)
     batch = queue[:args.limit]
+    if args.run and settled:
+        state.update(settled)
+        json.dump(state, open(ROLLOUT_STATE, "w"), indent=1)
     if args.plan or not args.run:
         print("queue %d | batch %d | tiers %s" %
               (len(queue), len(batch), dict(Counter(r[0] for r in batch))))
@@ -146,6 +259,7 @@ def main():
     tok = load_ebay_token()
     stats = Counter()
     quota_hit = False
+    know = asin_knowledge(state)
 
     for t, _, _, iid, v in batch:
         asin = v["asin"]
@@ -153,10 +267,16 @@ def main():
                                     "baseline": {"impr": v.get("impr"), "clicks": v.get("clicks"),
                                                  "sold_31d": v.get("sold_31d"), "price": v.get("price")},
                                     "queued_at": datetime.datetime.now().isoformat()})
+        st["tries"] = st.get("tries", 0) + 1
+        k = know.get(asin) or {}
         try:
-            vids = vp.extract_videos(vp.fetch_pdp(asin, cb))
-            pick = vp.pick_video(vids, v.get("title") or "")
-            st["n_videos"] = len(vids)
+            if st.get("pick") or k.get("pick"):
+                pick = st.get("pick") or k["pick"]      # known from an earlier listing
+                stats["reused known video"] += 1
+            else:
+                vids = vp.extract_videos(vp.fetch_pdp(asin, cb))
+                pick = vp.pick_video(vids, v.get("title") or "")
+                st["n_videos"] = len(vids)
             if not pick:
                 st["outcome"] = "skipped: no video"
                 stats["skipped: no video"] += 1
@@ -171,13 +291,26 @@ def main():
                 stats["control"] += 1
                 continue
 
-            dest = os.path.join(vp.VIDEO_DIR, "%s_%s.mp4" % (iid, asin))
-            size = st.get("size") or vp.remux(pick["url"], dest)
+            if k.get("file"):                             # MP4 kept from an earlier listing
+                dest, size = k["file"], os.path.getsize(k["file"])
+            else:
+                dest = os.path.join(vp.VIDEO_DIR, "%s_%s.mp4" % (iid, asin))
+                size = st.get("size") or vp.remux(pick["url"], dest)
             if not size:
                 st["outcome"] = "remux failed"
                 stats["remux failed"] += 1
                 continue
             st["file"], st["size"] = dest, size
+
+            if not st.get("video_id"):
+                # An earlier upload of this ASIN's video is reusable while eBay keeps it
+                # (unattached videos expire 30 days after upload).
+                tok = load_ebay_token()
+                for old in reversed(k.get("video_ids") or []):
+                    if vp.get_video(tok, old).get("status") == "LIVE":
+                        st["video_id"] = old
+                        stats["reused live upload"] += 1
+                        break
 
             if not st.get("video_id"):
                 # Re-read the token each listing: it expires after 2h and a 100-listing
@@ -196,6 +329,8 @@ def main():
                 st["video_id"] = vid
                 code, txt = vp.upload_video(tok, vid, dest)
                 st["upload_http"] = code
+                k.setdefault("video_ids", []).append(vid)
+                know[asin] = k
 
             ack, msg = vp.attach_video(tok, iid, st["video_id"])
             st["attach_ack"], st["attach_msg"] = ack, msg
@@ -212,7 +347,7 @@ def main():
                               "Rerun after ~midnight Pacific.")
                     break
         except Exception as e:
-            st["outcome"] = "EXC %s" % str(e)[:140]
+            st["outcome"] = "EXC %s" % re.sub(r"token=[^&\s]+", "token=***", str(e))[:140]
             stats["exception"] += 1
         finally:
             json.dump(state, open(ROLLOUT_STATE, "w"), indent=1)

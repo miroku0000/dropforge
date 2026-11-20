@@ -573,7 +573,11 @@ if errorlevel 1 (
 )
 echo "test_ebay_utils using openai is complete"
 
-REM Step 8b: Attach Amazon product video to listings, 100/day.
+REM Step 8b: Attach Amazon product video to listings, 300/day.
+REM The queue is rebuilt from the LIVE store every run (2026-11-20): it used to be a
+REM 2026-09-22 snapshot that ran dry on 11-09, leaving 58 of 3,755 listings with video.
+REM 300/day because ~3,800 listings were waiting and the store turns over in weeks;
+REM drop back toward 100 once the backlog is cleared.
 REM Extract the PDP video (raw HTML -- Crawlbase's structured scraper misses it),
 REM remux HLS->MP4, upload via the Media API on apim.ebay.com, then attach with an
 REM in-place ReviseFixedPriceItem (no end/relist, so it costs no listing cap).
@@ -584,8 +588,8 @@ REM impression lift is measurable against the baseline in data/video_experiment_
 REM Runs AFTER Step 8 so the category fixer and item-specifics work get first call on the
 REM shared daily ReviseFixedPriceItem quota; aborts cleanly if that quota runs out.
 echo/
-echo [STEP 8b] Attaching Amazon product video to listings (100/day)...
-python ai_video_rollout.py --run --limit 100
+echo [STEP 8b] Attaching Amazon product video to listings (300/day)...
+python ai_video_rollout.py --run --limit 300
 if errorlevel 1 (
     echo [WARNING] Video rollout had issues, continuing...
 )
