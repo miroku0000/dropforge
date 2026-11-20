@@ -67,9 +67,14 @@ import os
 EBAY_FEE_PCT = 0.13
 
 # Promoted Listings effective rate = ad fees / promoted sales from the latest
-# automagical ads report. 0.117 measured 2026-10-21 (11.7%); the guard computes
-# this live via effective_ad_rate() and passes it in, so this is only a fallback.
-DEFAULT_AD_RATE = 0.117
+# automagical ads report. Was 0.117 (measured 2026-10-21, before the ad cap was
+# cut). The campaign is now capped at 8% (adRateCapPercent 8.0, commit c5bbde3)
+# and the measured 14-day rate on 2026-11-17 was 7.6%, so 0.08 is the worst case.
+# Both callers (ai_priceyak_pricing_rules, priceyak_margin_guard) call
+# floor_margin_pct() with no argument, so THIS is the number the floor uses:
+# 0.08 + 0.09 target = 17% floor margin. (The docstring's worked examples above
+# are the 11.7% arithmetic that motivated the floor; run this file for current.)
+DEFAULT_AD_RATE = 0.08
 
 # Profit we want ON TOP of break-even, as a share of sale price.
 TARGET_MARGIN_PCT = 0.09
