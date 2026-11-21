@@ -6,7 +6,18 @@ which tees airotate's output to logs\airotate_<ts>.log). Airotate already prints
 a consistent structure we can parse:
     [STEP <id>] <description>      -> a step starts
     [WARNING] <msg>                -> that step reported a problem (errorlevel)
-plus python tracebacks (uncaught crashes) and per-script summary lines.
+plus python tracebacks and per-script summary lines.
+
+A traceback alone is NOT a failure (changed 2026-11-20). Scripts log the traceback
+of errors they catch -- eBay rejecting one listing's revision, say -- and carry on;
+counting those made the digest say "FAILED" on 11 of 14 runs for a step that had
+finished its work. A step FAILED only when a traceback is followed by airotate's
+own "[WARNING] ... had issues" line, which it prints when the script exits
+non-zero. Caught errors are reported as a count ("handled errors") instead.
+
+Likewise only airotate's own [WARNING] lines (the ones echoed by the .bat files)
+make a step a warning. Scripts print "[WARNING] ... attempt 1 failed, retrying"
+for every retry; those are tallied with the handled errors, not raised as issues.
 
 It builds a per-step OK / WARN / FAIL digest with key metrics (terms added,
 listings ended, offers, etc.), writes logs\run_summary_<ts>.json, and pushes the
@@ -50,6 +61,23 @@ CRITICAL_STEPS = {
 }
 
 
+def _bat_warnings():
+    """Leading text of every `echo [WARNING] ...` in the .bat files next to this
+    script -- what airotate itself prints when a step exits non-zero."""
+    out = set()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for bat in glob.glob(os.path.join(here, "*.bat")):
+        try:
+            text = open(bat, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        for m in re.finditer(r"^\s*echo \[WARNING\]\s*(.+)$", text, re.IGNORECASE | re.MULTILINE):
+            head = m.group(1).split("%")[0].strip()      # stop at a %VAR% / %%
+            if len(head) >= 12:
+                out.add(head.lower())
+    return tuple(out)
+
+
 def _read_text(path):
     """Read the run log regardless of encoding. PowerShell Tee-Object writes
     UTF-16 by default, so a naive utf-8 read yields NUL-interleaved garbage that
@@ -67,22 +95,31 @@ def _read_text(path):
 
 def parse(path):
     steps, cur, metrics, times = [], None, {}, {}
+    own = _bat_warnings()
     for line in _read_text(path).splitlines():
         ms = STEP_RE.search(line)
         if ms:
             cur = {"id": ms.group(1).strip(), "desc": ms.group(2).strip(),
-                   "warnings": [], "errors": []}
+                   "warnings": [], "errors": [], "n_errors": 0, "crashed": False}
             steps.append(cur)
             continue
 
         mw = WARN_RE.search(line)
         if mw and not mw.group(1).lower().startswith(("min ratings", "no push")):
-            (cur or _orphan(steps))["warnings"].append(mw.group(1).strip())
+            st = cur or _orphan(steps)
+            if own and not mw.group(1).strip().lower().startswith(own):
+                st["n_errors"] += 1         # a script's own retry / per-item warning
+                continue
+            st["warnings"].append(mw.group(1).strip())
+            if st["errors"]:
+                st["crashed"] = True        # non-zero exit after an exception
             continue
 
         if ERR_RE.search(line.strip()) and cur is not None:
             txt = line.strip()[:120]
             errs = cur["errors"]
+            if txt != TRACEBACK_HDR:
+                cur["n_errors"] += 1
             # Keep the exception line ("ValueError: ...") rather than the bare
             # "Traceback" header -- the header tells the phone nothing.
             if errs and errs[-1] == TRACEBACK_HDR and txt != TRACEBACK_HDR:
@@ -104,13 +141,15 @@ def parse(path):
 
 def _orphan(steps):
     if not steps or steps[-1]["id"] != "(preamble)":
-        steps.append({"id": "(preamble)", "desc": "", "warnings": [], "errors": []})
+        steps.append({"id": "(preamble)", "desc": "", "warnings": [], "errors": [],
+                      "n_errors": 0, "crashed": False})
     return steps[-1]
 
 
 def build_digest(steps, metrics, times):
-    issues = [s for s in steps if s["warnings"] or s["errors"]]
-    failed = [s for s in issues if s["errors"]]
+    issues = [s for s in steps if s["warnings"] or s["crashed"]]
+    failed = [s for s in issues if s["crashed"]]
+    handled = [s for s in steps if s["n_errors"] and not s["crashed"]]
     n_ok = len(steps) - len(issues)
 
     if not steps:
@@ -141,14 +180,18 @@ def build_digest(steps, metrics, times):
     if times.get("started") and times.get("finished"):
         lines.append(f"{times['started']}  ->  {times['finished']}")
     for s in issues:
-        flag = "X" if s["errors"] else "!"
-        detail = (s["errors"][-1] if s["errors"] else s["warnings"][0])[:90]
+        flag = "X" if s["crashed"] else "!"
+        detail = (s["errors"][-1] if s["crashed"] else s["warnings"][0])[:90]
         lines.append(f"{flag} [{s['id']}] {detail}")
+    if handled:
+        lines.append("handled errors / retries (step finished): " + ", ".join(
+            f"[{s['id']}] x{s['n_errors']}" for s in handled))
     if metrics:
         lines.append("")
         lines.append(" | ".join(f"{k}: {v}" for k, v in metrics.items()))
 
-    summary = {"steps": len(steps), "ok": n_ok, "issues": len(issues), "failed": len(failed)}
+    summary = {"steps": len(steps), "ok": n_ok, "issues": len(issues), "failed": len(failed),
+               "handled_errors": {s["id"]: s["n_errors"] for s in handled}}
     return title, "\n".join(lines), prio, summary
 
 
@@ -206,8 +249,9 @@ def main():
     out = os.path.join("logs", f"run_summary_{ts}.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"log": path, "title": title, **summary, "metrics": metrics,
-                   "issues": [{"id": s["id"], "warnings": s["warnings"], "errors": s["errors"]}
-                              for s in steps if s["warnings"] or s["errors"]]},
+                   "issues": [{"id": s["id"], "warnings": s["warnings"],
+                               "errors": s["errors"] if s["crashed"] else []}
+                              for s in steps if s["warnings"] or s["crashed"]]},
                   f, indent=2)
     print(f"Wrote {out}")
 

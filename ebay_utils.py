@@ -1594,6 +1594,20 @@ def get_item_specifics(item_id):
                 return {}
 
 
+def _recover_missing_specifics(item_id, err, title=None) -> bool:
+    """After eBay error 21919303 ('The item specific X is missing'): add the specifics
+    eBay named (specifics_recovery.py). True = added, the revision can be retried."""
+    try:
+        import specifics_recovery
+        ok = specifics_recovery.recover(str(item_id), str(err), title)
+        if ok:
+            clear_item_details_cache(item_id)
+        return ok
+    except Exception as rec_err:
+        print(f"[SPECIFICS] recovery unavailable for {item_id}: {str(rec_err)[:100]}")
+        return False
+
+
 def update_item_title(
     item_id: str, new_title: str, is_fixed_price: bool = True
 ) -> bool:
@@ -1639,6 +1653,7 @@ def update_item_title(
     # then requires an Item Condition (err 21916884). When that happens we retry
     # with ConditionID 1000 (New) -- our dropship items are all New.
     add_condition_id = False
+    specifics_tried = False
 
     for attempt in range(max_retries):
         try:
@@ -1684,6 +1699,14 @@ def update_item_title(
             last_error = str(e)
             if "21916884" in str(e):
                 add_condition_id = True   # retry will include ConditionID=1000 (New)
+            if "21919303" in str(e):
+                # eBay now requires item specifics this listing lacks. Retrying the
+                # same request cannot work: fill them once, then retry -- or stop.
+                if specifics_tried or not _recover_missing_specifics(item_id, e, original_title):
+                    print(f"[SKIP] Title not updated for {item_id}: required item specifics are missing")
+                    return False
+                specifics_tried = True
+                continue
             if attempt < max_retries - 1:
                 print(f"[WARNING] Exception on attempt {attempt + 1}: {str(e)[:100]}, retrying...")
                 continue
@@ -1984,6 +2007,7 @@ def update_item_description(
     last_error = None
     # On err 21916884 (category change requires a condition) retry with New.
     add_condition_id = False
+    specifics_tried = False
 
     for attempt in range(max_retries):
         try:
@@ -2028,6 +2052,13 @@ def update_item_description(
             last_error = e
             if "21916884" in str(e):
                 add_condition_id = True   # retry will include ConditionID=1000 (New)
+            if "21919303" in str(e):
+                # Required item specifics are missing: fill them once, then retry.
+                if specifics_tried or not _recover_missing_specifics(item_id, e):
+                    print(f"[SKIP] Description not updated for {item_id}: required item specifics are missing")
+                    return False
+                specifics_tried = True
+                continue
             if attempt < max_retries - 1:
                 print(f"[WARNING] Description update attempt {attempt + 1} failed: {str(e)[:100]}")
                 continue
@@ -2926,6 +2957,13 @@ def get_missing_item_specifics_report(
                                 success = True
                                 break
                             except Exception as api_error:
+                                if "21919303" in str(api_error):
+                                    # Required item specifics are missing: fill them
+                                    # once and retry; otherwise stop, a retry cannot work.
+                                    if retry_attempt == 0 and _recover_missing_specifics(item_id_str, api_error):
+                                        continue
+                                    print(f"[SKIP] Description not updated for {item_id}: required item specifics are missing")
+                                    break
                                 if retry_attempt < max_retries - 1:
                                     print(f"[WARNING] Description update failed on attempt {retry_attempt + 1}: {str(api_error)[:100]}")
                                     continue
@@ -2950,8 +2988,10 @@ def get_missing_item_specifics_report(
                         
                         if success:
                             clear_item_details_cache(item_id)
-                        updated_desc += 1
-                        log_data["DescriptionImproved"] = True
+                            updated_desc += 1
+                            log_data["DescriptionImproved"] = True
+                        else:
+                            log_data["FailureReason"] = "Description not updated: required item specifics missing"
             else:
                 print("Skipping description processing (has missing required/preferred specifics)")
         except Exception as e:

@@ -363,19 +363,12 @@ REM if errorlevel 1 (
 REM     echo [WARNING] Top Converters keyword report download had issues, continuing...
 REM )
 
-REM Step 0e: Download Suggested Priority Listing Report
-echo [STEP 0e] Downloading Suggested Priority Listing Report...
-python ai_ebay_download_suggested_priority_report.py
-if errorlevel 1 (
-    echo [WARNING] Suggested Priority report download had issues, continuing...
-)
-
-REM Step 0e2: Process Suggested Priority report and deactivate underperformers
-echo [STEP 0e2] Processing Suggested Priority report...
-python ai_ebay_process_suggested_priority_report.py
-if errorlevel 1 (
-    echo [WARNING] Suggested Priority processing had issues, continuing...
-)
+REM === REMOVED 2026-11-20: Steps 0e / 0e2 (Suggested Priority report) ===
+REM That cost-per-click campaign has ended (it cost 29%% of the sales it produced);
+REM the run was still opening a browser every morning to download its empty report
+REM and "deactivate underperformers" in it. Nothing else reads that report. To bring
+REM it back: ai_ebay_download_suggested_priority_report.py, then
+REM ai_ebay_process_suggested_priority_report.py.
 
 REM Step 0f: Add eBay trending categories to Amazon search URLs
 echo [STEP 0f] Adding eBay trending categories to Amazon searches...
@@ -613,7 +606,7 @@ if errorlevel 1 (
 )
 echo "test_ebay_utils using openai is complete"
 
-REM Step 8b: Attach Amazon product video to listings, 500/day.
+REM (was Step 8b) Attach Amazon product video to listings, 500/day.
 REM The queue is rebuilt from the LIVE store every run (2026-11-20): it used to be a
 REM 2026-09-22 snapshot that ran dry on 11-09, leaving 58 of 3,755 listings with video.
 REM 500/day: ~3,800 listings were waiting and 250-450 new ones arrive on a listing
@@ -629,13 +622,12 @@ REM A random 20%% of video-eligible listings are held back as a no-video CONTROL
 REM impression lift is measurable against the baseline in data/video_experiment_baseline.json.
 REM Runs AFTER Step 8 so the category fixer and item-specifics work get first call on the
 REM shared daily ReviseFixedPriceItem quota; aborts cleanly if that quota runs out.
-echo/
-echo [STEP 8b] Attaching Amazon product video to listings (500/day)...
-python ai_video_rollout.py --run --limit 500
-if errorlevel 1 (
-    echo [WARNING] Video rollout had issues, continuing...
-)
-echo "Video rollout complete"
+REM
+REM MOVED OUT 2026-11-20: at 500/day this takes ~100 minutes, and the morning run was
+REM already 4h23m on a listing day -- everything after it (offers, P&L, the digest)
+REM waited behind it. It now runs by itself from run_video_rollout.bat, scheduled
+REM daily at 14:00 ("Airotate Video Rollout"), after the morning run has had first
+REM call on the revise quota. Run that .bat by hand to catch up.
 
 REM Step 9: Test and optimize listings with Ollama
 rem echo/

@@ -22,6 +22,12 @@ REM --notify-ok pushes the daily profitability summary to your phone even when
 REM everything is healthy (airotate's Step 13b stays quiet to avoid double pings).
 REM Plain cmd redirection (headless task) -- avoids PowerShell wrapping Python's
 REM stderr logging as NativeCommandError noise.
-python priceyak_margin_guard.py --apply --notify-ok >> "%RUNLOG%" 2>&1
+REM TEST HOLD (test_hold.py / test_plan.json): while a store-wide test is being
+REM measured the guard only reports -- it still alerts on losses, but a raise set
+REM off by two or three sales would end the test it interrupts.
+set MARGIN_GUARD_MODE=--apply
+python test_hold.py margin_guard >> "%RUNLOG%" 2>&1
+if errorlevel 1 set MARGIN_GUARD_MODE=
+python priceyak_margin_guard.py %MARGIN_GUARD_MODE% --notify-ok >> "%RUNLOG%" 2>&1
 
 endlocal

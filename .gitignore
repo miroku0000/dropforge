@@ -144,3 +144,7 @@ margin_guard_state.json
 
 # Extra persistent browser profiles (UPS etc.)
 .playwright_profile_*/
+
+# One-off scratch scripts in the repo root (dated probes from working sessions).
+# Finished ones are moved to archive/scratch/<YYYY-MM>/.
+/_*.py
