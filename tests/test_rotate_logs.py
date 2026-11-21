@@ -1,7 +1,6 @@
-"""rotate_logs.archive_old: old run logs go into monthly zips, and nothing is lost."""
+"""rotate_logs.remove_old: old run logs are deleted; nothing else is touched."""
 import os
 import time
-import zipfile
 
 import rotate_logs as rl
 
@@ -17,55 +16,58 @@ def _make(path, text, age_days):
     os.utime(path, (t, t))
 
 
-def test_old_files_are_zipped_by_month_and_recent_ones_stay(tmp_path):
+def test_old_logs_go_and_recent_ones_stay(tmp_path):
     here = str(tmp_path)
-    _make(os.path.join(here, "logs", "airotate_old.log"), "old run\n" * 50, 45)
-    _make(os.path.join(here, "logs", "order_nudge_older.log"), "older\n", 80)
-    _make(os.path.join(here, "logs", "airotate_recent.log"), "recent\n", 3)
-    _make(os.path.join(here, "logs", "run_summary_old.json"), "{}", 45)
-    _make(os.path.join(here, "error_description_1.html"), "<p>x</p>", 45)
-    _make(os.path.join(here, "keep_me.py"), "print(1)", 400)
+    old = [os.path.join(here, "logs", "airotate_old.log"),
+           os.path.join(here, "logs", "run_summary_old.json"),
+           os.path.join(here, "logs", "archive", "logs_2026-06.zip"),
+           os.path.join(here, "error_description_1.html"),
+           os.path.join(here, "test_ebay_utils_20260101_000000.log")]
+    recent = [os.path.join(here, "logs", "airotate_recent.log"),
+              os.path.join(here, "ebay_ads_automation.log"),
+              os.path.join(here, "error_description_2.html")]
+    for p in old:
+        _make(p, "x" * 100, 45)
+    for p in recent:
+        _make(p, "y", 3)
 
-    moved, freed = rl.archive_old(now=NOW, here=here)
+    removed, freed = rl.remove_old(now=NOW, here=here)
 
-    assert moved == 4 and freed > 0
-    assert os.path.exists(os.path.join(here, "logs", "airotate_recent.log"))
-    assert os.path.exists(os.path.join(here, "keep_me.py"))
-    assert not os.path.exists(os.path.join(here, "logs", "airotate_old.log"))
-    assert not os.path.exists(os.path.join(here, "error_description_1.html"))
-    arch = os.path.join(here, "logs", "archive")
-    with zipfile.ZipFile(os.path.join(arch, "logs_2026-10.zip")) as z:
-        assert z.read("airotate_old.log").decode() == "old run\n" * 50
-    with zipfile.ZipFile(os.path.join(arch, "logs_2026-09.zip")) as z:
-        assert z.namelist() == ["order_nudge_older.log"]
-    assert os.path.exists(os.path.join(arch, "run_summaries_2026-10.zip"))
-    assert os.path.exists(os.path.join(arch, "error_descriptions_2026-10.zip"))
+    assert removed == len(old) and freed == 100 * len(old)
+    assert not any(os.path.exists(p) for p in old)
+    assert all(os.path.exists(p) for p in recent)
 
 
-def test_running_twice_adds_to_the_same_zip(tmp_path):
+def test_only_log_patterns_are_touched(tmp_path):
     here = str(tmp_path)
-    _make(os.path.join(here, "logs", "a.log"), "a", 45)
-    rl.archive_old(now=NOW, here=here)
-    _make(os.path.join(here, "logs", "b.log"), "b", 44)
-    assert rl.archive_old(now=NOW, here=here)[0] == 1
-    with zipfile.ZipFile(os.path.join(here, "logs", "archive", "logs_2026-10.zip")) as z:
-        assert sorted(z.namelist()) == ["a.log", "b.log"]
+    keep = [os.path.join(here, "old_script.py"), os.path.join(here, "credentials.txt"),
+            os.path.join(here, "listing_config.bat"), os.path.join(here, "notes.json"),
+            os.path.join(here, "logs", "notes.txt"),
+            os.path.join(here, "tests", "sub.log"), os.path.join(here, "..", "data_x.log")]
+    for p in keep:
+        _make(p, "keep", 400)
+    assert rl.remove_old(now=NOW, here=here) == (0, 0)
+    assert all(os.path.exists(p) for p in keep)
 
 
-def test_original_is_kept_when_the_zip_cannot_be_written(tmp_path, monkeypatch):
+def test_age_boundary(tmp_path):
     here = str(tmp_path)
-    path = os.path.join(here, "logs", "a.log")
-    _make(path, "a", 45)
-
-    def broken(*args, **kwargs):
-        raise OSError("disk full")
-    monkeypatch.setattr(rl.zipfile, "ZipFile", broken)
-    assert rl.archive_old(now=NOW, here=here) == (0, 0)
-    assert os.path.exists(path)
+    _make(os.path.join(here, "logs", "a.log"), "a", rl.KEEP_DAYS - 1)
+    _make(os.path.join(here, "logs", "b.log"), "b", rl.KEEP_DAYS + 1)
+    assert rl.remove_old(now=NOW, here=here)[0] == 1
+    assert os.path.exists(os.path.join(here, "logs", "a.log"))
 
 
-def test_nothing_to_do_creates_nothing(tmp_path):
+def test_a_file_that_cannot_be_removed_is_skipped(tmp_path, monkeypatch):
     here = str(tmp_path)
-    _make(os.path.join(here, "logs", "fresh.log"), "x", 1)
-    assert rl.archive_old(now=NOW, here=here) == (0, 0)
-    assert not os.path.exists(os.path.join(here, "logs", "archive"))
+    _make(os.path.join(here, "logs", "locked.log"), "a", 45)
+    _make(os.path.join(here, "logs", "free.log"), "b", 45)
+    real = os.remove
+
+    def remove(path):
+        if path.endswith("locked.log"):
+            raise PermissionError("in use")
+        real(path)
+    monkeypatch.setattr(rl.os, "remove", remove)
+    assert rl.remove_old(now=NOW, here=here)[0] == 1
+    assert os.path.exists(os.path.join(here, "logs", "locked.log"))
