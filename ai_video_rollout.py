@@ -146,6 +146,16 @@ def traffic_now():
                 out[iid] = {"impr": _num(r.get("Total impressions")),
                             "clicks": _num(r.get("Total page views")),
                             "sold_31d": _num(r.get("Quantity sold"))}
+        # "Total page views" is mostly a 4-6 view burst every new listing gets on its
+        # first day (not shoppers -- see traffic_clean.py), which made the priority
+        # order close to random. Rank on on-eBay views gained after day 3 instead.
+        try:
+            import traffic_clean
+            clean = traffic_clean.item_clean_views()
+            for iid, v in out.items():
+                v["clicks"] = clean.get(iid, 0.0)
+        except Exception as e:
+            log.warning("clean views unavailable (%s) -- ranking on raw page views", e)
         return out
     except Exception as e:
         log.warning("traffic report unreadable (%s) -- queueing without priority data", e)

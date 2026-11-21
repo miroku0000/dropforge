@@ -295,6 +295,19 @@ if errorlevel 1 (
     echo [WARNING] Listings traffic report download had issues, continuing...
 )
 
+REM Step 0a2: Shopper views with the new-listing burst removed (traffic_clean.py).
+REM The raw report total is mostly a 4-6 view burst every new listing gets on day
+REM one (not shoppers; eBay sometimes deletes it later), so it cannot show whether a
+REM price or ad-cap change worked. This compares consecutive daily reports for
+REM listings 3-30 days old, writes data\clean_views_history.csv and the per-category
+REM table Step 3w/4 use, and its one-line summary goes in the run digest.
+echo/
+echo [STEP 0a2] Shopper views (burst excluded)...
+python traffic_clean.py --days 10
+if errorlevel 1 (
+    echo [WARNING] Clean views metric had issues, continuing...
+)
+
 REM Step 0-AIPRICE: AI pricing-RULE tuning. Uses the traffic report just
 REM downloaded + realized net profit per sale (after eBay fees AND ad fees);
 REM GPT-4o proposes the account-level margin schedule (pricer.sales_ranges) and
@@ -474,6 +487,18 @@ echo [STEP 3b] Relisting proven sellers...
 python ai_relist_proven_sellers.py --max %RELIST_MAX% --min-sales 2
 if errorlevel 1 (
     echo [WARNING] Relist proven sellers had issues, continuing...
+)
+
+REM Step 3w: Map search keywords to eBay categories so Step 4 can lean its URL draw
+REM toward categories shoppers actually open (sourcing_weights.py, 2026-11-20).
+REM 3,000 Taxonomy calls a run (5,000/day quota); the ~23,000-keyword list was
+REM 20%% mapped on day one and fills in over about a week, after which this only
+REM maps the day's new terms. Unmapped keywords are drawn at the old uniform rate.
+echo/
+echo [STEP 3w] Mapping search keywords to eBay categories...
+python sourcing_weights.py --refresh 3000
+if errorlevel 1 (
+    echo [WARNING] Keyword-to-category mapping had issues, continuing...
 )
 
 REM Step 4: Scrape and list new items

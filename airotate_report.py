@@ -166,6 +166,15 @@ def _listings_line():
         return f"Listings: (unavailable: {str(e)[:50]})"
 
 
+def _views_line():
+    """On-eBay shopper views per 1,000 listings, new-listing burst excluded (best-effort)."""
+    try:
+        import traffic_clean
+        return traffic_clean.summary_line()
+    except Exception as e:
+        return f"Shopper views: (unavailable: {str(e)[:50]})"
+
+
 def main():
     if len(sys.argv) > 1:
         path = sys.argv[1]
@@ -180,6 +189,7 @@ def main():
     steps, metrics, times = parse(path)
     title, body, prio, summary = build_digest(steps, metrics, times)
     body += "\n" + _listings_line()
+    body += "\n" + _views_line()
 
     print("=" * 60)
     print(title)

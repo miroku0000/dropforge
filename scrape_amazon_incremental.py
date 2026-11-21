@@ -298,6 +298,21 @@ def save_asins_batch(asins: list[str]):
             f.write(asin + "\n")
 
 
+ASIN_SOURCE_FILE = os.path.join(OUTPUT_DIR, "asin_source.jsonl")
+
+
+def log_asin_source(asins: list[str], url: str):
+    """Record which search URL each queued ASIN came from, so search terms can later
+    be judged by how their listings did on eBay. Best-effort; never raises."""
+    try:
+        day = time.strftime("%Y-%m-%d")
+        with open(ASIN_SOURCE_FILE, "a", encoding="utf-8") as f:
+            for asin in asins:
+                f.write(json.dumps({"asin": asin, "url": url, "date": day}) + "\n")
+    except Exception:
+        pass
+
+
 def _prefilter_asins(asins: list[str]) -> list[str]:
     """Drop blacklisted / known-permanent-reject ASINs before they enter the
     upload queue -- saves scrape budget and wasted PriceYak list attempts. Uses
@@ -405,10 +420,30 @@ def main():
     # Optionally scrape only a random subset this run. This lets amazon_urls.txt
     # grow unbounded (cheap to add search terms) while bounding scrape cost: each
     # run hits a different random slice, so the whole list is covered over time.
+    #
+    # The draw leans toward eBay categories whose listings get opened by shoppers
+    # (sourcing_weights.py, 2026-11-20): each URL's chance is proportional to its
+    # category's on-eBay view rate, clamped to 0.4x-2.5x. Unmapped keywords and
+    # curated pages keep weight 1.0, and --uniform restores the old draw.
     if max_urls > 0 and len(urls) > max_urls:
         total = len(urls)
-        urls = urls[:max_urls]
-        print(f"Sampling {max_urls} of {total} URLs this run (random subset)")
+        weighted = 0
+        if '--uniform' not in sys.argv:
+            try:
+                import sourcing_weights
+                weights = sourcing_weights.url_weights(urls)
+                weighted = sum(1 for w in weights if abs(w - 1.0) > 0.02)
+                if weighted:
+                    urls = sourcing_weights.weighted_sample(urls, max_urls, weights)
+            except Exception as e:  # never let weighting break scraping
+                print(f"Sourcing weights skipped ({e})")
+                weighted = 0
+        if weighted:
+            print(f"Sampling {max_urls} of {total} URLs this run "
+                  f"(weighted by eBay category views; {weighted} URLs carry a weight)")
+        else:
+            urls = urls[:max_urls]
+            print(f"Sampling {max_urls} of {total} URLs this run (random subset)")
     else:
         print(f"Randomized scraping order for {len(urls)} URLs")
     
@@ -537,7 +572,8 @@ def main():
                     
                     # Save ASINs to listme.txt
                     save_asins_batch(asins)
-                    
+                    log_asin_source(asins, url)
+
                     # Add each ASIN to batch queue
                     for asin in asins:
                         product_data = {
