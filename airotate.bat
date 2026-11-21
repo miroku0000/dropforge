@@ -322,7 +322,12 @@ REM stayed pending on every in-stock one, and no price ever moved. The account
 REM pricer is the write path that actually works.
 echo/
 echo [STEP 0-AIPRICE] AI pricing rules (account margin schedule)...
-python ai_priceyak_pricing_rules.py --apply
+REM TEST HOLD (test_hold.py / test_plan.json): one store-wide change is measured at
+REM a time, so while a test is running this step only reports.
+set PRICING_RULES_MODE=--apply
+python test_hold.py pricing_rules
+if errorlevel 1 set PRICING_RULES_MODE=
+python ai_priceyak_pricing_rules.py %PRICING_RULES_MODE%
 if errorlevel 1 (
     echo [WARNING] AI pricing rules had issues, continuing...
 )
@@ -340,7 +345,12 @@ REM raises the cap while ROAS stays healthy / lowers it if ads eat margin. Moves
 REM at most one step per run and only with enough promoted-sales signal.
 echo/
 echo [STEP 0c2] Auto-managing Promoted Listings ad rate...
-python ai_ebay_adrate_controller.py
+REM TEST HOLD: promoted views follow the cap almost one for one, so the cap must not
+REM move while another change is being measured -- dry run until the test is read.
+set ADRATE_MODE=
+python test_hold.py ad_cap
+if errorlevel 1 set ADRATE_MODE=--dry-run
+python ai_ebay_adrate_controller.py %ADRATE_MODE%
 if errorlevel 1 (
     echo [WARNING] Ad-rate controller had issues, continuing...
 )
@@ -507,7 +517,12 @@ echo [STEP 4] Scraping and listing new items...
 REM --max-urls scrapes a random subset so the (growing) term list does not
 REM blow up Crawlbase cost; the whole list is covered over several runs. Tune
 REM the number to your daily scrape budget.
-call scrapeandlist_batch.bat --min-price %MIN_PRICE% --max-price %MAX_PRICE% --max-urls %MAX_URLS%
+REM TEST HOLD: the category-weighted draw changes what gets listed, so it stays off
+REM (--uniform = the old random draw) until it is its own test.
+set DRAW_MODE=
+python test_hold.py sourcing_weights
+if errorlevel 1 set DRAW_MODE=--uniform
+call scrapeandlist_batch.bat --min-price %MIN_PRICE% --max-price %MAX_PRICE% --max-urls %MAX_URLS% %DRAW_MODE%
 if errorlevel 1 (
     echo [WARNING] Scraping had issues, continuing...
 )
@@ -709,7 +724,12 @@ REM losing money. Runs BEFORE send_offers so prices are corrected before more
 REM 5%%-off offers go out. Notifies on any loss / raise.
 echo/
 echo [STEP 13b] Running profitability guard...
-python priceyak_margin_guard.py --apply
+REM TEST HOLD: report-only while a test is running (it still alerts on losses); a
+REM raise triggered by two or three sales would end the test it interrupts.
+set MARGIN_GUARD_MODE=--apply
+python test_hold.py margin_guard
+if errorlevel 1 set MARGIN_GUARD_MODE=
+python priceyak_margin_guard.py %MARGIN_GUARD_MODE%
 if errorlevel 1 (
     echo [WARNING] Margin guard had issues
 )

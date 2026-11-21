@@ -190,6 +190,11 @@ def main():
     title, body, prio, summary = build_digest(steps, metrics, times)
     body += "\n" + _listings_line()
     body += "\n" + _views_line()
+    try:
+        import test_hold
+        body += "\n" + test_hold.status_line()
+    except Exception:
+        pass
 
     print("=" * 60)
     print(title)

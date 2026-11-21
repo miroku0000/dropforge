@@ -1,0 +1,21 @@
+{
+ "_how": "One store-wide change at a time. Every lever in current.frozen is held by airotate (test_hold.py) until this file is advanced; from read_on the daily digest says the test is ready to read. To move on: record the result, move the next entry from queue to current, set started/read_on, and add a line to EVENTS in traffic_clean.py.",
+ "current": {
+  "change": "floor margin 20.7% -> 17%",
+  "started": "2026-11-20",
+  "read_on": "2026-12-04",
+  "judge_by": "on-eBay shopper views per 1,000 listings/day (traffic_clean.py, 7-day avg) and orders per week vs the 2, 1, 1, 3 before",
+  "frozen": ["ad_cap", "pricing_rules", "margin_guard", "sourcing_weights"]
+ },
+ "queue": [
+  {"change": "ad cap 8% -> 10-12% (floor margin must cover it: floor = ad rate + 9%)",
+   "frozen": ["pricing_rules", "margin_guard", "sourcing_weights"]},
+  {"change": "weighted sourcing draw on (scrape leans toward viewed eBay categories)",
+   "frozen": ["ad_cap", "pricing_rules", "margin_guard"]}
+ ],
+ "running_alongside": [
+  "video rollout 500/day -- has its own 20% control group, so it is read separately",
+  "MIN_PRICE 35 (since 2026-11-18) -- read by orders per listing in the $35-50 band vs $100-150"
+ ],
+ "results": []
+}
