@@ -32,10 +32,14 @@ PY_API_KEY = config.PY_API_KEY
 
 # Cost amounts in freeform comments. Priority: total after '=' (e.g.
 # "97.99*2=195.98"), amount after "for" (e.g. "ordered for 244"), else the
-# largest money-looking number (ignoring year-like integers and eta day numbers).
+# largest $-marked number (ignoring year-like integers and eta day numbers).
 _EQ = re.compile(r"=\s*\$?\s*([0-9]+(?:\.[0-9]{1,2})?)")
 _FOR = re.compile(r"\bfor\s+\$?\s*([0-9]+(?:\.[0-9]{1,2})?)")
-_ANY = re.compile(r"\$?([0-9]+(?:\.[0-9]{1,2})?)")
+# Fallback candidates MUST carry a literal "$". Without it a bare digit run
+# inside an alphanumeric reference is read as money: the Caydo manual-fulfilment
+# note "Caydo order YK0VX155G" parsed as a $155 cost (2026-11-22), booking a
+# $97 phantom loss on a profitable order.
+_ANY = re.compile(r"\$\s*([0-9]+(?:\.[0-9]{1,2})?)")
 
 
 def parse_note_cost(note):
@@ -44,6 +48,8 @@ def parse_note_cost(note):
         m = rx.search(note)
         if m:
             return float(m.group(1))
+    # Only $-marked numbers are candidates; a bare digit run inside a
+    # reference (order ids, SKUs) is not money.
     nums = [float(x) for x in _ANY.findall(note)]
     # Drop bare day-of-month/year-ish integers that are clearly not the price.
     nums = [n for n in nums if not (n == int(n) and (n <= 31 or 1900 <= n <= 2100))]
