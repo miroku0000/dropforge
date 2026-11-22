@@ -6,7 +6,7 @@ transactions tab so COGS auto-computes. Intended to run from airotate.bat.
 Per month it writes on the `profit` tab:
   - Revenue + net sales  (scraped from the eBay Sales dashboard)
   - priceyak  (plan fee: 156.75/mo through 2026-08, 228.00/mo from 2026-09)
-  - ebay store subscription (59.99/mo) and openai (100.00/mo)
+  - ebay store subscription (59.99/mo) and openai (bank actuals; see OPENAI_ACTUALS)
   - month-header date, and COGS / total Expenses / profit FORMULAS
 crawlbase is left for you to fill (usage-based, no API). COGS comes from the
 transactions tab, which this refreshes with actual PriceYak costs.
@@ -47,9 +47,25 @@ def priceyak_fee(year, month):
 # eBay Store subscription, billed monthly (owner-supplied 2026-11-18). Applied to
 # every month this script fills; if the plan changes, date it like the PriceYak fee.
 EBAY_STORE_FEE = 59.99
-# OpenAI API spend for titles/descriptions/category checks -- owner's monthly
-# figure (2026-11-18), a flat estimate rather than a metered bill.
-OPENAI_FEE = 100.00
+# OpenAI spend. ACTUALS per month come from the owner's bank records (Chase +
+# BofA, transaction-date basis, reconciled 2026-11-22): API top-ups plus the
+# ChatGPT subscription. They replace the flat $100/mo estimate backfilled on
+# 2026-11-18. OPENAI_FEE survives only as the fallback for a month we have no
+# statement for yet.
+OPENAI_FEE = 100.00              # fallback when a month is not in OPENAI_ACTUALS
+OPENAI_ACTUALS = {
+    (2026, 1): 20.00, (2026, 2): 20.00, (2026, 3): 190.09, (2026, 4): 381.76,
+    (2026, 5): 20.00, (2026, 6): 20.00, (2026, 7): 20.00, (2026, 8): 20.00,
+    (2026, 9): 110.02, (2026, 10): 20.00,
+    # NOTE: Nov is month-to-date through 2026-11-22 ($99.59). Refresh this
+    # entry once November closes, before its column is filled.
+    (2026, 11): 99.59,
+}
+
+
+def openai_fee(year, month):
+    """Actual OpenAI spend for the month, else the flat fallback estimate."""
+    return OPENAI_ACTUALS.get((year, month), OPENAI_FEE)
 
 ROW = {"date": 1, "rev": 2, "net": 3, "py": 7, "cb": 8, "cogs": 9, "openai": 10, "ebay_sub": 11,
        "total": 12, "profit": 14}
@@ -138,7 +154,7 @@ def main():
         # the COGS label so the row can carry a real expense.
         pr.cell(ROW["cogs"], 1).value = "COGS (refunds are counted in net sales)"
         pr.cell(ROW["openai"], 1).value = "openai"
-        _set(pr, ROW["openai"], c, OPENAI_FEE, prev)
+        _set(pr, ROW["openai"], c, openai_fee(year, mo), prev)
         pr.cell(ROW["ebay_sub"], 1).value = "ebay store subscription"
         _set(pr, ROW["ebay_sub"], c, EBAY_STORE_FEE, prev)
         _set(pr, ROW["total"], c, f"=sum({L}{ROW['py']}:{L}{ROW['ebay_sub']})", prev)
