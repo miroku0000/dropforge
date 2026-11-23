@@ -111,15 +111,18 @@ def search(page, text):
         page.wait_for_function(loaded, timeout=40000)
         page.wait_for_timeout(1000)
         # The filter is a checkbox inside the "Dropshippers Only" label; it resets per search.
-        checked = page.evaluate("""() => { const l = [...document.querySelectorAll('label, div')]
-            .find(e => e.innerText && e.innerText.trim() === 'Dropshippers Only' && e.querySelector('input[type=checkbox]'));
-            return l ? l.querySelector('input[type=checkbox]').checked : null; }""")
-        if checked is None:
+        # "Exclude VeRO" (same row of filters) drops listings of brands in eBay's VeRO
+        # programme, so sellers are not ranked on products we could not list anyway.
+        state = """(name) => { const l = [...document.querySelectorAll('label, div')]
+            .find(e => e.innerText && e.innerText.trim() === name && e.querySelector('input[type=checkbox]'));
+            return l ? l.querySelector('input[type=checkbox]').checked : null; }"""
+        if page.evaluate(state, "Dropshippers Only") is None:
             return None
-        if not checked:
-            page.get_by_text("Dropshippers Only", exact=True).first.click()
-            page.wait_for_timeout(3500)
-            page.wait_for_function(loaded, timeout=40000)
+        for name in ("Dropshippers Only", "Exclude VeRO"):
+            if page.evaluate(state, name) is False:
+                page.get_by_text(name, exact=True).first.click()
+                page.wait_for_timeout(3500)
+                page.wait_for_function(loaded, timeout=40000)
     except Exception as e:
         print("    search failed: %s" % str(e).splitlines()[0][:100])
         return None
