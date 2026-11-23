@@ -11,7 +11,11 @@
   {"change": "ad cap 8% -> 10-12% (floor margin must cover it: floor = ad rate + 9%)",
    "frozen": ["pricing_rules", "margin_guard", "sourcing_weights"]},
   {"change": "weighted sourcing draw on (scrape leans toward viewed eBay categories)",
-   "frozen": ["ad_cap", "pricing_rules", "margin_guard"]}
+   "frozen": ["ad_cap", "pricing_rules", "margin_guard"]},
+  {"change": "MAX_PRICE 150 -> 250 (last 90 days: $150+ listings were 13% of stock, 25% of orders, highest profit per order; small sample -- 13 orders)",
+   "frozen": ["ad_cap", "pricing_rules", "margin_guard", "sourcing_weights"]},
+  {"change": "cap reclaim rule D: end zero-view never-sold listings at 30 days instead of 45 (90% of sales land within 54 days of listing, median 16)",
+   "frozen": ["ad_cap", "pricing_rules", "margin_guard", "sourcing_weights"]}
  ],
  "running_alongside": [
   "video rollout 500/day -- has its own 20% control group, so it is read separately",
