@@ -100,6 +100,8 @@ def keep(row):
         return "not an ASIN"
     if row.get("flags"):
         return "zik flag"
+    if row.get("brand_flag"):
+        return "blacklisted brand"
     if title_overlap(row.get("ebay_title"), row.get("amazon_title")) < MIN_TITLE_OVERLAP:
         return "title mismatch"
     if cost < MIN_COST:
@@ -112,6 +114,11 @@ def keep(row):
 def select(rows):
     """({asin: sales} best first, {reason: count})."""
     kept, why = {}, {}
+    try:
+        import brand_flags
+        brand_flags.flag_rows(rows)          # our own brand blacklist, on top of Zik's flags
+    except Exception as e:
+        print("brand flags skipped (%s)" % str(e).splitlines()[0][:80])
     for r in rows:
         reason = keep(r)
         if reason:
@@ -121,10 +128,12 @@ def select(rows):
     return dict(sorted(kept.items(), key=lambda x: -x[1])), why
 
 
-def save(scan_id, name, rows, kept, why, out_dir=OUT_DIR, day=None):
+def save(scan_id, name, rows, kept, why, out_dir=OUT_DIR, day=None, tag=""):
     day = day or datetime.date.today().strftime("%Y%m%d")
     os.makedirs(out_dir, exist_ok=True)
-    base = os.path.join(out_dir, "autopilot_%s_%s" % (scan_id, day))
+    tag = re.sub(r"[^a-z0-9]", "", (tag or "").lower())
+    # The tag names the scan's slice ("hot" = 10+ sales); zik_import.py reports by it.
+    base = os.path.join(out_dir, "autopilot_%s_%s%s" % (scan_id, day, "_" + tag if tag else ""))
     with open(base + ".json", "w", encoding="utf-8") as f:
         json.dump(rows, f, indent=1)
     with open(base + ".txt", "w", encoding="utf-8") as f:
@@ -227,6 +236,7 @@ def main():
     ap.add_argument("--max-price", type=int, default=150, help="eBay price ceiling")
     ap.add_argument("--products", type=int, default=1000)
     ap.add_argument("--any-shipping", action="store_true", help="do not restrict to Prime")
+    ap.add_argument("--tag", default="", help="slice name saved in the file name, e.g. hot")
     ap.add_argument("--import", dest="do_import", type=int, default=0, metavar="N",
                     help="submit the best N kept products to PriceYak (zik_import.py)")
     args = ap.parse_args()
@@ -263,7 +273,7 @@ def main():
             page.close()
 
     kept, why = select(rows)
-    path = save(scan_id, name, rows, kept, why)
+    path = save(scan_id, name, rows, kept, why, tag=args.tag)
     print("scan %s '%s': Zik found %d, read %d, kept %d -> %s" % (scan_id, name, found, len(rows), len(kept), path))
     for k, n in sorted(why.items(), key=lambda x: -x[1]):
         print("   dropped %4d  %s" % (n, k))

@@ -413,7 +413,8 @@ def main():
     # Load configuration
     api_token = load_api_token(TOKEN_FILE)
     urls = load_urls_from_file(URL_FILE)
-    
+    all_urls = list(urls)
+
     # Randomize the order of URLs to scrape
     random.shuffle(urls)
 
@@ -446,7 +447,17 @@ def main():
             print(f"Sampling {max_urls} of {total} URLs this run (random subset)")
     else:
         print(f"Randomized scraping order for {len(urls)} URLs")
-    
+
+    # Today's Zik trending niches are scraped first instead of waiting their turn in
+    # the random draw (priority_terms.py, 2026-11-23). The draw's size is unchanged.
+    try:
+        import priority_terms
+        urls, forced = priority_terms.put_first(urls, all_urls, priority_terms.load(), max_urls)
+        if forced:
+            print(f"Priority terms: {forced} trending searches run first")
+    except Exception as e:  # never let this break scraping
+        print(f"Priority terms skipped ({e})")
+
     # Create output directories
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     os.makedirs(AMAZON_DIR, exist_ok=True)

@@ -126,6 +126,9 @@ def main():
     from amazon_search_urls import add_search_terms
     added, skipped = add_search_terms(terms, min_price=args.min_price)
     print("added %d Amazon searches, %d already there or rejected" % (len(added), len(skipped)))
+    # Terms the pest gate rejected never reach amazon_urls.txt, so listing them here is harmless.
+    import priority_terms
+    priority_terms.save(terms)
     for t in added[:12]:
         print("   + " + t)
     return 0

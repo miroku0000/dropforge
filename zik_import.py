@@ -88,8 +88,30 @@ def record(picked, source, path=COHORT_FILE, day=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         for asin, sales in picked:
+            src = source.get(asin, "") if isinstance(source, dict) else source
             f.write(json.dumps({"asin": asin, "competitor_sales_30d": sales,
-                                "source": source, "date": day}) + "\n")
+                                "source": src, "date": day}) + "\n")
+
+
+def slice_of(source):
+    """Which Zik strategy a cohort row came from: bulk (competitor stores), a tagged
+    Autopilot slice such as hot (autopilot_<id>_<date>_hot.txt), or base."""
+    name = os.path.basename(str(source or "")).lower()
+    if name.startswith("bulk"):
+        return "bulk"
+    m = re.match(r"autopilot_\d+_\d+_([a-z0-9]+)\.txt$", name)
+    return m.group(1) if m else "base"
+
+
+def pool(paths):
+    """({asin: best sales}, {asin: file it came from}) across several scan files."""
+    sales, origin = {}, {}
+    for path in sorted(paths):
+        for asin, n in parse(path):
+            if asin not in sales or n > sales[asin]:
+                sales[asin] = n
+            origin.setdefault(asin, os.path.basename(path))
+    return sales, origin
 
 
 OUR_MARKUP = 1.75
@@ -121,6 +143,30 @@ def _float(x):
         return 0.0
 
 
+def brand_flagged(zik_dir=None):
+    """ASINs whose saved scan row carries a brand from our blacklist (brand_flags.py).
+    Checked again at import because the blacklist grows after a scan file is written."""
+    import glob
+    try:
+        import brand_flags
+        brands = brand_flags.load()
+    except Exception:
+        return set()
+    out = set()
+    for path in glob.glob(os.path.join(zik_dir or os.path.join(DATA_DIR, "zik"), "*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows = json.load(f)
+        except (ValueError, OSError):
+            continue
+        for r in rows if isinstance(rows, list) else []:
+            if isinstance(r, dict) and r.get("asin") and (
+                    brand_flags.brand_in(r.get("amazon_title"), brands)
+                    or brand_flags.brand_in(r.get("ebay_title"), brands)):
+                out.add(str(r["asin"]).upper())
+    return out
+
+
 def report():
     """Zik cohort vs every other listing of the same age: orders and shopper views."""
     cohort = load_cohort()
@@ -137,7 +183,11 @@ def report():
     first = min(d["date"] for d in cohort.values())
     since = time.mktime(datetime.date.fromisoformat(first).timetuple())
     ratios = competitor_ratios()
-    groups = {"zik": [], "zik cheaper": [], "zik dearer": [], "normal": []}
+    groups = {"zik": [], "zik cheaper": [], "zik dearer": []}
+    for name in sorted({slice_of(d.get("source")) for d in cohort.values()}):
+        groups["zik " + name] = []
+    for name in ("zik sold 10+", "zik sold 5-9", "zik sold 1-4", "normal"):
+        groups[name] = []
     for it in items:
         if (it.get("created_time") or 0) < since:
             continue
@@ -147,13 +197,17 @@ def report():
             # Our price lands near 1.75x Amazon cost. Was the seller who made the sales
             # charging at least that (we match or undercut), or less (we are dearer)?
             groups["zik cheaper" if ratios[asin] >= OUR_MARKUP else "zik dearer"].append(it)
+        if asin in cohort:
+            groups["zik " + slice_of(cohort[asin].get("source"))].append(it)
+            n = cohort[asin].get("competitor_sales_30d") or 0
+            groups.setdefault("zik sold 10+" if n >= 10 else "zik sold 5-9" if n >= 5 else "zik sold 1-4", []).append(it)
     print("listings created since %s (first Zik import)" % first)
-    print("%-12s %8s %8s %14s %16s" % ("group", "listings", "orders", "orders/1000", "views/listing"))
+    print("%-14s %8s %8s %14s %16s" % ("group", "listings", "orders", "orders/1000", "views/listing"))
     for name, g in groups.items():
         n = len(g)
         orders = sum(i.get("order_count") or 0 for i in g)
         v = sum(views.get(str(i.get("itemid")), 0) for i in g)
-        print("%-12s %8d %8d %14.1f %16.2f" % (name, n, orders, 1000.0 * orders / n if n else 0,
+        print("%-14s %8d %8d %14.1f %16.2f" % (name, n, orders, 1000.0 * orders / n if n else 0,
                                              v / n if n else 0))
     print("submitted to PriceYak so far: %d ASINs (%d now live)" % (len(cohort), len(groups["zik"])))
 
@@ -165,27 +219,38 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--backlog", action="store_true",
                     help="pool every saved Autopilot scan (data/zik/autopilot_*.txt) instead of one file")
+    ap.add_argument("--bulk", action="store_true",
+                    help="use the newest Bulk Scanner file (data/zik/bulk_<date>.txt)")
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
 
     if args.report:
         report()
         return 0
+    import glob
+    if args.bulk:
+        files = sorted(glob.glob(os.path.join(DATA_DIR, "zik", "bulk_[0-9]*[0-9].txt")))
+        if not files:
+            print("no bulk scan file yet")
+            return 0
+        args.file = files[-1]
     if not args.file and not args.backlog:
-        ap.error("give a scan file, --backlog, or --report")
+        ap.error("give a scan file, --backlog, --bulk, or --report")
 
     if args.backlog:
         # Every Autopilot scan saved so far, best sellers first. Zik does not seem to
         # return a product twice, so yesterday's unsubmitted rows only exist in the files.
-        import glob
-        pooled = {}
-        for path in glob.glob(os.path.join(DATA_DIR, "zik", "autopilot_*.txt")):
-            for asin, sales in parse(path):
-                pooled[asin] = max(pooled.get(asin, 0), sales)
+        pooled, origin = pool(glob.glob(os.path.join(DATA_DIR, "zik", "autopilot_*.txt")))
         rows = sorted(pooled.items(), key=lambda x: -x[1])
         args.file = "autopilot backlog"
     else:
         rows = parse(args.file)
+        origin = os.path.basename(args.file)
+    flagged = brand_flagged()
+    if flagged:
+        n = len(rows)
+        rows = [(x, y) for x, y in rows if x not in flagged]
+        print("%d dropped for a blacklisted brand in the title" % (n - len(rows)))
     import batch_uploader as bu
     from listing_prefilter import filter_asins
     token = bu.login(bu.account_id, bu.api_key)
@@ -203,7 +268,7 @@ def main():
     if r.status_code != 200:
         print(getattr(r, "text", "")[:400])
         return 1
-    record(picked, os.path.basename(args.file))
+    record(picked, origin)
     return 0
 
 

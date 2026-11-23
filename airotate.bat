@@ -496,11 +496,20 @@ REM Step 3z: Zik Analytics sourcing (2026-11-22). Our own scrape picks from Amaz
 REM no evidence a product sells on eBay; Zik's Autopilot starts from the eBay side
 REM (Amazon-sourced items a competitor sold in the last 30 days). The scan runs in the
 REM automation browser, where Randy signed in to Zik by hand -- if that session is gone
-REM the script says so, pushes a notification and this step is skipped. The best 60
+REM the script signs back in through Google, or pushes a notification. The best 150
 REM new products a day go to PriceYak as a tagged group (data\zik_cohort.jsonl) so
 REM they can be read apart from normally sourced listings (zik_import.py --report).
 echo/
 echo [STEP 3z] Zik Autopilot scan and import...
+REM Two slices a day, each tagged in its file name so zik_import.py --report can
+REM compare them: the base scan (eBay price $35-225) and a small "high" scan
+REM ($225-400, 60 products, so it cannot eat the dollar cap). A 10+ sales slice was
+REM tried and is pointless: Zik does not return a product twice, so the report
+REM splits the group by competitor sales instead.
+python ai_zik_autopilot_scan.py --min-sales 2 --min-price 225 --max-price 400 --products 60 --tag high
+if errorlevel 1 (
+    echo [WARNING] Zik Autopilot high-price scan had issues, continuing...
+)
 python ai_zik_autopilot_scan.py --min-sales 2 --max-price 225
 if errorlevel 1 (
     echo [WARNING] Zik Autopilot scan had issues, continuing...
@@ -519,9 +528,10 @@ if errorlevel 1 (
 )
 
 REM Step 3z2 (Sundays): which dropshippers sell what we have sold, and what else do
-REM they sell? About 30 minutes, so weekly. It only WRITES data\zikulk_*.txt -- the
-REM Bulk Scanner gives no brand-risk flag, so those products are reviewed before
-REM anyone runs zik_import.py on them.
+REM they sell? About 30 minutes, so weekly. Zik's ten top trending dropshippers are
+REM scanned too. The Bulk Scanner gives no brand-risk flag, so rows are checked
+REM against our own brand blacklist (brand_flags.py) before the best 60 are
+REM submitted as the "bulk" slice of the Zik group.
 for /f %%D in ('powershell -NoProfile -Command "(Get-Date).DayOfWeek"') do set ZIK_DOW=%%D
 if /I not "%ZIK_DOW%"=="Sunday" goto after_zik_weekly
 echo/
@@ -533,6 +543,10 @@ if errorlevel 1 (
 python ai_zik_bulk_scan.py --limit 10 --trending 10
 if errorlevel 1 (
     echo [WARNING] Zik bulk scan had issues, continuing...
+)
+python zik_import.py --bulk --max 60
+if errorlevel 1 (
+    echo [WARNING] Zik bulk import had issues, continuing...
 )
 :after_zik_weekly
 
