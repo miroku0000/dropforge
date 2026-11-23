@@ -156,8 +156,13 @@ def main():
     ap.add_argument("--min-price", type=int, default=35)
     ap.add_argument("--min-sales", type=int, default=1)
     ap.add_argument("--read-only", action="store_true", help="skip scanning; just read the folder")
+    ap.add_argument("--trending", type=int, default=0, metavar="N",
+                    help="also scan Zik's top N trending dropshippers (ai_zik_trending.py)")
     args = ap.parse_args()
     sellers = [s.strip() for s in args.sellers.split(",")] if args.sellers else default_sellers(args.limit)
+    if args.trending:
+        import ai_zik_trending
+        sellers = list(dict.fromkeys(ai_zik_trending.latest_sellers(args.trending) + sellers))
     if not sellers and not args.read_only:
         print("no sellers: run ai_zik_competitors.py first or pass --sellers")
         return 1

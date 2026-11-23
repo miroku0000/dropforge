@@ -511,6 +511,12 @@ if errorlevel 1 (
     echo [WARNING] Zik import had issues, continuing...
 )
 python zik_import.py --report
+REM Zik's trending eBay niches become Amazon searches for the normal scrape, and its
+REM trending-dropshipper list is saved for the Sunday bulk scan.
+python ai_zik_trending.py --min-price %MIN_PRICE%
+if errorlevel 1 (
+    echo [WARNING] Zik trending had issues, continuing...
+)
 
 REM Step 3z2 (Sundays): which dropshippers sell what we have sold, and what else do
 REM they sell? About 30 minutes, so weekly. It only WRITES data\zikulk_*.txt -- the
@@ -524,7 +530,7 @@ python ai_zik_competitors.py --limit 50
 if errorlevel 1 (
     echo [WARNING] Zik competitor search had issues, continuing...
 )
-python ai_zik_bulk_scan.py --limit 15
+python ai_zik_bulk_scan.py --limit 10 --trending 10
 if errorlevel 1 (
     echo [WARNING] Zik bulk scan had issues, continuing...
 )
