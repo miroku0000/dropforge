@@ -32,5 +32,5 @@ def test_message_without_a_title_still_reads():
 
 
 def test_order_id_cannot_escape_the_folder(tmp_path):
-    p = cd.path_for("..\..\evil", str(tmp_path))
+    p = cd.path_for("../../evil", str(tmp_path))
     assert os.path.dirname(p) == str(tmp_path)
