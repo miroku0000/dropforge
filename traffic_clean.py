@@ -74,6 +74,7 @@ EVENTS = [
     (datetime.date(2026, 10, 21), "floor margin 20.7% + ad cap 14%->8% (5% by 10-23)"),
     (datetime.date(2026, 11, 17), "ad cap 5%->8%"),
     (datetime.date(2026, 11, 20), "floor margin cut to 17%"),
+    (datetime.date(2026, 11, 22), "Black Friday markdown: 7% off 212 listings until 11-30"),
 ]
 
 _MONTH = {m: i + 1 for i, m in enumerate(

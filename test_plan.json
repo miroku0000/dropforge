@@ -19,7 +19,8 @@
  ],
  "running_alongside": [
   "video rollout 500/day -- has its own 20% control group, so it is read separately",
-  "MIN_PRICE 35 (since 2026-11-18) -- read by orders per listing in the $35-50 band vs $100-150"
+  "MIN_PRICE 35 (since 2026-11-18) -- read by orders per listing in the $35-50 band vs $100-150",
+  "Black Friday markdown sale 2026-11-22 to 11-30: 7% off 212 listings with watchers or 3+ shopper views (eBay promotion 1217325262409; ids in data/black_friday_sale_candidates.csv) -- exclude these listings when reading the floor test"
  ],
  "results": []
 }
