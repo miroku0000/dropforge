@@ -1,0 +1,163 @@
+"""
+Zik Analytics -> PriceYak: list products that already sell on eBay, as a tagged cohort.
+
+Our own scraper picks from Amazon (rating, shipping, price) with no evidence the
+product sells on eBay. A Zik Autopilot scan starts from the eBay side: Amazon-sourced
+items a competitor sold N times in 30 days. This takes a scan's ASINs, runs them
+through the normal pre-filter (blacklist, known rejects, pest, already listed),
+submits them to PriceYak, and records them in data/zik_cohort.jsonl so the cohort's
+orders and views per listing can be compared with normally sourced listings.
+
+Input file: whitespace-separated ASIN:competitor_sales_30d tokens ('#' lines are
+comments), as saved in data/zik/ from the scan results page -- or a Zik export CSV
+with an "ASIN" column.
+
+Usage:
+    python zik_import.py ..\\data\\zik\\autopilot_196953_20261122.txt --max 150 [--dry-run]
+    python zik_import.py --report
+"""
+
+import os
+import re
+import csv
+import sys
+import json
+import time
+import argparse
+import datetime
+
+DATA_DIR = os.path.join("d:\\", "zikprocessor", "data")
+COHORT_FILE = os.path.join(DATA_DIR, "zik_cohort.jsonl")
+ASIN_RE = re.compile(r"^B0[A-Z0-9]{8}$")
+SALES_COLUMNS = ("Sales", "Sold", "Total Sold", "30 Day Sales")
+
+
+def parse(path):
+    """[(asin, competitor_sales)] from a token file or a Zik CSV, best sellers first."""
+    with open(path, encoding="utf-8-sig", errors="ignore") as f:
+        text = f.read()
+    rows = {}
+    first = next((l for l in text.splitlines() if l.strip() and not l.startswith("#")), "")
+    if "," in first and "asin" in first.lower():
+        for r in csv.DictReader(text.splitlines()):
+            r = {(k or "").strip(): v for k, v in r.items()}
+            asin = (r.get("ASIN") or r.get("Asin") or "").strip().upper()
+            sales = next((r[c] for c in SALES_COLUMNS if r.get(c)), "0")
+            if ASIN_RE.match(asin):
+                rows[asin] = max(rows.get(asin, 0), _int(sales))
+    else:
+        for line in text.splitlines():
+            if line.startswith("#"):
+                continue
+            for tok in line.split():
+                asin, _, sales = tok.partition(":")
+                asin = asin.strip().upper()
+                if ASIN_RE.match(asin):
+                    rows[asin] = max(rows.get(asin, 0), _int(sales))
+    return sorted(rows.items(), key=lambda x: -x[1])
+
+
+def _int(x):
+    try:
+        return int(float(re.sub(r"[^0-9.]", "", str(x)) or 0))
+    except ValueError:
+        return 0
+
+
+def load_cohort(path=COHORT_FILE):
+    out = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    out[d["asin"]] = d
+                except (ValueError, KeyError):
+                    continue
+    return out
+
+
+def choose(rows, already, limit):
+    """The best-selling rows not submitted before, up to limit."""
+    return [(a, s) for a, s in rows if a not in already][:limit]
+
+
+def record(picked, source, path=COHORT_FILE, day=None):
+    day = day or datetime.date.today().isoformat()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        for asin, sales in picked:
+            f.write(json.dumps({"asin": asin, "competitor_sales_30d": sales,
+                                "source": source, "date": day}) + "\n")
+
+
+def report():
+    """Zik cohort vs every other listing of the same age: orders and shopper views."""
+    cohort = load_cohort()
+    if not cohort:
+        print("no Zik cohort yet")
+        return
+    import ai_ebay_cap_reclaim as cr
+    items = cr.get_active_listings(cr.py_login())
+    try:
+        import traffic_clean
+        views = traffic_clean.item_clean_views()
+    except Exception:
+        views = {}
+    first = min(d["date"] for d in cohort.values())
+    since = time.mktime(datetime.date.fromisoformat(first).timetuple())
+    groups = {"zik": [], "normal": []}
+    for it in items:
+        if (it.get("created_time") or 0) < since:
+            continue
+        asin = str(it.get("seller_sku") or "").upper()
+        groups["zik" if asin in cohort else "normal"].append(it)
+    print("listings created since %s (first Zik import)" % first)
+    print("%-8s %8s %8s %14s %16s" % ("group", "listings", "orders", "orders/1000", "views/listing"))
+    for name, g in groups.items():
+        n = len(g)
+        orders = sum(i.get("order_count") or 0 for i in g)
+        v = sum(views.get(str(i.get("itemid")), 0) for i in g)
+        print("%-8s %8d %8d %14.1f %16.2f" % (name, n, orders, 1000.0 * orders / n if n else 0,
+                                             v / n if n else 0))
+    print("submitted to PriceYak so far: %d ASINs (%d now live)" % (len(cohort), len(groups["zik"])))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Import a Zik scan into PriceYak as a tagged cohort")
+    ap.add_argument("file", nargs="?")
+    ap.add_argument("--max", type=int, default=150, help="most ASINs to submit this run")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--report", action="store_true")
+    args = ap.parse_args()
+
+    if args.report:
+        report()
+        return 0
+    if not args.file:
+        ap.error("give a scan file, or --report")
+
+    rows = parse(args.file)
+    import batch_uploader as bu
+    from listing_prefilter import filter_asins
+    token = bu.login(bu.account_id, bu.api_key)
+    kept, dropped = filter_asins([a for a, _ in rows], token=token)
+    sales = dict(rows)
+    picked = choose([(a, sales[a]) for a in kept], load_cohort(), args.max)
+    print("%d in file | dropped: %s | %d eligible | submitting %d" % (
+        len(rows), ", ".join("%d %s" % (len(v), k) for k, v in dropped.items() if v) or "none",
+        len(kept), len(picked)))
+    if args.dry_run or not picked:
+        print("[DRY] nothing submitted" if args.dry_run else "nothing to submit")
+        return 0
+    r = bu.upload_batch_to_priceyak([a for a, _ in picked], token)
+    print("PriceYak create_batch -> HTTP", r.status_code)
+    if r.status_code != 200:
+        print(getattr(r, "text", "")[:400])
+        return 1
+    record(picked, os.path.basename(args.file))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
