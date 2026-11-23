@@ -190,6 +190,35 @@ def read_scan(page, name):
     return scan_id, page.evaluate(ROWS_JS)
 
 
+def google_sign_in(page, timeout_s=40):
+    """Zik's session expires overnight, but the profile stays signed in to Google.
+
+    On Zik's login page, click "Sign in with Google" and pick the account Google
+    already has (no password is typed -- if Google wants one, this gives up and the
+    caller reports "not signed in"). True once Zik has left the login page.
+    """
+    if "/login" not in page.url:
+        return True
+    try:
+        with page.context.expect_page(timeout=10000) as pop:
+            page.get_by_text("Sign in with Google", exact=True).click()
+        g = pop.value
+        g.wait_for_load_state("domcontentloaded")
+        g.wait_for_timeout(2500)
+        account = g.locator("[data-identifier]")
+        if not g.is_closed() and account.count():
+            account.first.click()
+    except Exception as e:
+        print("   Google sign-in: %s" % str(e).splitlines()[0][:100])
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        if "/login" not in page.url:
+            page.wait_for_timeout(3000)
+            return True
+        time.sleep(1.5)
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser(description="Run a Zik Autopilot scan and save the products")
     ap.add_argument("--reuse", help="read an existing finished scan by name instead of starting one")
@@ -211,6 +240,10 @@ def main():
         try:
             page.goto(AUTOPILOT_URL, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(6000)
+            if "/login" in page.url and google_sign_in(page):
+                print("signed back in to Zik through Google")
+                page.goto(AUTOPILOT_URL, wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(6000)
             if page.get_by_text("Start New Scan", exact=True).count() == 0:
                 print("ZIK NOT SIGNED IN (or page changed): %s" % page.url)
                 print("Open the automation browser and sign in to app.zikanalytics.com with Google.")

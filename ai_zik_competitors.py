@@ -145,7 +145,8 @@ def main():
         try:
             page.goto(SEARCH_URL + "test", wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
-            if "/login" in page.url:
+            import ai_zik_autopilot_scan as az
+            if "/login" in page.url and not az.google_sign_in(page):
                 print("ZIK NOT SIGNED IN in the automation browser: %s" % page.url)
                 return 2
             for asin, d in todo:

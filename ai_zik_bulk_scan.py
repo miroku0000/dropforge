@@ -171,7 +171,7 @@ def main():
         try:
             page.goto(BULK_URL, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
-            if "/login" in page.url:
+            if "/login" in page.url and not az.google_sign_in(page):
                 print("ZIK NOT SIGNED IN in the automation browser")
                 return 2
             if not args.read_only:
