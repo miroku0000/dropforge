@@ -138,11 +138,41 @@ def _clear_filters(page):
             continue
 
 
+GROUP_LABEL = {"ON_HOLD_FIXABLE": "revisable", "ON_HOLD_NON_FIXABLE": "not allowed", "ENDED": "ended"}
+
+
+def rows_from_issues_json(data):
+    """[{itemid, title, policy, group}] from the RegulatoryCenterQuery listingIssues reply."""
+    rows, seen = [], set()
+    for group in (data or {}).get("listingNotificationsV2") or []:
+        label = GROUP_LABEL.get(group.get("violationGroup"), (group.get("violationGroup") or "").lower())
+        for n in group.get("listingNotifications") or []:
+            iid = str(n.get("listingId") or "")
+            if not re.fullmatch(r"\d{10,}", iid) or iid in seen:
+                continue
+            seen.add(iid)
+            policy = "; ".join(v.get("policyName") or "" for v in n.get("violationDetailsV2") or [])
+            rows.append({"itemid": iid, "title": n.get("title") or "", "policy": policy, "group": label})
+    return rows
+
+
 def scrape_irc():
     """Return list of dicts: {itemid, title, policy} for every flagged listing."""
     with sync_playwright() as p:
         context = launch_ebay_browser(p)
         page = context.pages[0] if context.pages else context.new_page()
+        captured = []
+
+        def _on_response(resp):
+            # The page fills itself from this JSON call; it carries every flagged
+            # listing with its item id, which the rendered cards no longer do.
+            if "RegulatoryCenterQuery?key=listingIssues" in resp.url:
+                try:
+                    captured.append(resp.json())
+                except Exception:
+                    pass
+
+        page.on("response", _on_response)
         try:
             log.info(f"Opening {IRC_URL}")
             page.goto(IRC_URL, wait_until="load", timeout=60000)
@@ -159,6 +189,20 @@ def scrape_irc():
                 _wait_for_signin(page)
                 page.goto(IRC_URL, wait_until="load", timeout=60000)
                 time.sleep(5)
+
+            # Since autumn 2026 the page renders cards with no item id in the DOM
+            # (the old button[id^="product-"] rows are gone), so the scrape below
+            # found 0 rows for two months while eBay showed 100+ issues. Read the
+            # page's own data call instead.
+            for _ in range(20):
+                if captured:
+                    break
+                time.sleep(1)
+            if captured:
+                rows = rows_from_issues_json(captured[-1])
+                log.info(f"Read {len(rows)} flagged listing(s) from the page's listing-issues data.")
+                return rows
+            log.warning("Listing-issues data call not seen; falling back to the rendered rows.")
 
             # Wait for the listing rows to render.
             try:
@@ -251,6 +295,13 @@ def scrape_irc():
                 )
 
             log.info(f"Scraped {len(rows)} flagged listing(s) from the Issue Resolution Center.")
+            if not rows:
+                m = re.search(r"Listing issues \((\d+)\)", page.locator("body").inner_text(timeout=5000))
+                if m and int(m.group(1)) > 0:
+                    raise RuntimeError(
+                        f"eBay shows {m.group(1)} listing issue(s) but none could be read; "
+                        "the page layout has changed again."
+                    )
             return rows
 
         except Exception as e:
