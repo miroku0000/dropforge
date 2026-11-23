@@ -27,3 +27,13 @@ def test_record_and_load_cohort_round_trip(tmp_path):
     c = z.load_cohort(path)
     assert set(c) == {"B0AAAAAAA1", "B0AAAAAAA2"}
     assert c["B0AAAAAAA1"]["competitor_sales_30d"] == 9 and c["B0AAAAAAA2"]["date"] == "2026-11-23"
+
+
+def test_competitor_ratios_reads_scan_rows(tmp_path):
+    import json
+    import zik_import
+    (tmp_path / "autopilot_1_20261122.json").write_text(json.dumps(
+        [{"asin": "B0AAAAAAAA", "ebay_price": "$70.00", "cost": "$35.00"},
+         {"asin": "B0BBBBBBBB", "ebay_price": "$30.00", "cost": "$0"}]))
+    (tmp_path / "competitors_20261122.json").write_text(json.dumps({"results": {}, "ranked": []}))
+    assert zik_import.competitor_ratios(str(tmp_path)) == {"B0AAAAAAAA": 2.0}

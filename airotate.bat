@@ -506,7 +506,7 @@ if errorlevel 1 (
     echo [WARNING] Zik Autopilot scan had issues, continuing...
 )
 REM Import from every saved scan, not just today's: Zik does not repeat a product.
-python zik_import.py --backlog --max 60
+python zik_import.py --backlog --max 150
 if errorlevel 1 (
     echo [WARNING] Zik import had issues, continuing...
 )

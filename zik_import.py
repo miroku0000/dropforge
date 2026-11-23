@@ -92,6 +92,35 @@ def record(picked, source, path=COHORT_FILE, day=None):
                                 "source": source, "date": day}) + "\n")
 
 
+OUR_MARKUP = 1.75
+
+
+def competitor_ratios(zik_dir=None):
+    """{asin: competitor eBay price / Amazon cost} from every saved scan's .json rows."""
+    import glob
+    out = {}
+    for path in glob.glob(os.path.join(zik_dir or os.path.join(DATA_DIR, "zik"), "*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows = json.load(f)
+        except (ValueError, OSError):
+            continue
+        for r in rows if isinstance(rows, list) else []:
+            if not isinstance(r, dict):
+                continue
+            cost, price = _float(r.get("cost")), _float(r.get("ebay_price"))
+            if cost > 0 and price > 0 and r.get("asin"):
+                out[str(r["asin"]).upper()] = price / cost
+    return out
+
+
+def _float(x):
+    try:
+        return float(re.sub(r"[^0-9.]", "", str(x or "")) or 0)
+    except ValueError:
+        return 0.0
+
+
 def report():
     """Zik cohort vs every other listing of the same age: orders and shopper views."""
     cohort = load_cohort()
@@ -107,19 +136,24 @@ def report():
         views = {}
     first = min(d["date"] for d in cohort.values())
     since = time.mktime(datetime.date.fromisoformat(first).timetuple())
-    groups = {"zik": [], "normal": []}
+    ratios = competitor_ratios()
+    groups = {"zik": [], "zik cheaper": [], "zik dearer": [], "normal": []}
     for it in items:
         if (it.get("created_time") or 0) < since:
             continue
         asin = str(it.get("seller_sku") or "").upper()
         groups["zik" if asin in cohort else "normal"].append(it)
+        if asin in cohort and asin in ratios:
+            # Our price lands near 1.75x Amazon cost. Was the seller who made the sales
+            # charging at least that (we match or undercut), or less (we are dearer)?
+            groups["zik cheaper" if ratios[asin] >= OUR_MARKUP else "zik dearer"].append(it)
     print("listings created since %s (first Zik import)" % first)
-    print("%-8s %8s %8s %14s %16s" % ("group", "listings", "orders", "orders/1000", "views/listing"))
+    print("%-12s %8s %8s %14s %16s" % ("group", "listings", "orders", "orders/1000", "views/listing"))
     for name, g in groups.items():
         n = len(g)
         orders = sum(i.get("order_count") or 0 for i in g)
         v = sum(views.get(str(i.get("itemid")), 0) for i in g)
-        print("%-8s %8d %8d %14.1f %16.2f" % (name, n, orders, 1000.0 * orders / n if n else 0,
+        print("%-12s %8d %8d %14.1f %16.2f" % (name, n, orders, 1000.0 * orders / n if n else 0,
                                              v / n if n else 0))
     print("submitted to PriceYak so far: %d ASINs (%d now live)" % (len(cohort), len(groups["zik"])))
 
