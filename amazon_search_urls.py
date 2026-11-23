@@ -61,6 +61,17 @@ def _is_pest(term):
     return is_pest_term(term)
 
 
+def _is_radio(term):
+    """True for walkie-talkie / two-way radio / key-fob searches (radio_filter.py):
+    eBay's electronic equipment policy flagged 19 such listings by 2026-11-23."""
+    try:
+        from radio_filter import is_radio_term
+    except Exception as e:          # pragma: no cover
+        sys.stderr.write("WARNING: radio_filter unavailable (%s); radio gate is OFF\n" % e)
+        return False
+    return is_radio_term(term)
+
+
 def _log_pest_rejections(terms):
     """Append rejected terms to data/pest_terms_rejected.log so a silently
     over-aggressive rule is visible instead of invisible."""
@@ -119,7 +130,7 @@ def add_search_terms(terms, min_price=None, prime=True, high_rating=True,
         term = (term or "").strip()
         if not term:
             continue
-        if not allow_pest and _is_pest(term):
+        if not allow_pest and (_is_pest(term) or _is_radio(term)):
             rejected.append(term)
             continue
         key = term.lower()

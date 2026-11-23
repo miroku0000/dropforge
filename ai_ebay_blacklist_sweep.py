@@ -35,6 +35,12 @@ from priceyakblacklistadd import (
     post_blacklist,
 )
 
+try:
+    from radio_filter import why as radio_why
+except Exception:      # never let the gate break the sweep
+    def radio_why(title):
+        return None
+
 DATA_DIR = os.path.join("d:\\", "zikprocessor", "data")
 SCRAPE_BLACKLIST_FILE = os.path.join("..", "data", "blacklist.txt")  # used by scrapers
 BULK_DELIST_URL = (
@@ -120,6 +126,9 @@ def main():
             end[iid] = ("asin:" + asin, asin, title)
         elif brand and brand in brands:
             end[iid] = ("brand:" + brand, asin, title)
+        elif radio_why(title):
+            # Walkie-talkies / key fobs: eBay's electronic equipment policy (radio_filter.py).
+            end[iid] = ("policy:radio:" + radio_why(title), asin, title)
         else:
             for k, rx in kw_res:
                 if rx.search(tl):

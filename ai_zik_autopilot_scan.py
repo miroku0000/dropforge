@@ -93,6 +93,16 @@ def title_overlap(a, b):
     return round(100.0 * len(A & B) / min(len(A), len(B)))
 
 
+def _restricted(title):
+    """Product types eBay has flagged us for: pesticides and radio transmitters."""
+    try:
+        from pest_filter import is_pest_title
+        from radio_filter import is_radio_title
+    except Exception:
+        return False
+    return bool(title) and (is_pest_title(title) or is_radio_title(title))
+
+
 def keep(row):
     """None if the row is worth listing, else the reason it is dropped."""
     cost, price = _num(row.get("cost")), _num(row.get("ebay_price"))
@@ -102,6 +112,8 @@ def keep(row):
         return "zik flag"
     if row.get("brand_flag"):
         return "blacklisted brand"
+    if _restricted(row.get("amazon_title")) or _restricted(row.get("ebay_title")):
+        return "restricted product"
     if title_overlap(row.get("ebay_title"), row.get("amazon_title")) < MIN_TITLE_OVERLAP:
         return "title mismatch"
     if cost < MIN_COST:

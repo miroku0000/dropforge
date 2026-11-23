@@ -149,6 +149,7 @@ def brand_flagged(zik_dir=None):
     import glob
     try:
         import brand_flags
+        from ai_zik_autopilot_scan import _restricted
         brands = brand_flags.load()
     except Exception:
         return set()
@@ -162,7 +163,8 @@ def brand_flagged(zik_dir=None):
         for r in rows if isinstance(rows, list) else []:
             if isinstance(r, dict) and r.get("asin") and (
                     brand_flags.brand_in(r.get("amazon_title"), brands)
-                    or brand_flags.brand_in(r.get("ebay_title"), brands)):
+                    or brand_flags.brand_in(r.get("ebay_title"), brands)
+                    or _restricted(r.get("amazon_title")) or _restricted(r.get("ebay_title"))):
                 out.add(str(r["asin"]).upper())
     return out
 
@@ -250,7 +252,7 @@ def main():
     if flagged:
         n = len(rows)
         rows = [(x, y) for x, y in rows if x not in flagged]
-        print("%d dropped for a blacklisted brand in the title" % (n - len(rows)))
+        print("%d dropped for a blacklisted brand or restricted product type" % (n - len(rows)))
     import batch_uploader as bu
     from listing_prefilter import filter_asins
     token = bu.login(bu.account_id, bu.api_key)

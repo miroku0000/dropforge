@@ -62,3 +62,19 @@ def test_record_takes_a_source_per_asin(tmp_path):
     p = str(tmp_path / "c.jsonl")
     zik_import.record([("B0AAAAAAAA", 5)], {"B0AAAAAAAA": "autopilot_1_20261123_hot.txt"}, path=p, day="2026-11-23")
     assert zik_import.load_cohort(p)["B0AAAAAAAA"]["source"] == "autopilot_1_20261123_hot.txt"
+
+
+def test_radio_filter():
+    import radio_filter as rf
+    for t in ("Retevis RT22 Commercial FRS Walkie Talkies Rechargeable (6 Pack)", "Pxton Walkie Talkies 6 Pack Long Range UHF Radio Set",
+              "DIY Key Fob Replacement for Jeep Cherokee 2014-2018", "4g lte poc push to talk two way radio", "keyless entry"):
+        assert rf.is_radio_title(t), t
+    for t in ("Karaoke Machine for Adults with 2 Wireless Microphones", "Silicone Key Fob Cover for Toyota Camry",
+              "key fob kit leather", "Portable AM FM Radio with Bluetooth", "Heated Blanket Electric"):
+        assert not rf.is_radio_title(t), t
+
+
+def test_restricted_row_is_dropped_from_zik_scans():
+    row = {"asin": "B0AAAAAAAA", "ebay_title": "Walkie Talkies 4 Pack Long Range", "amazon_title": "Walkie Talkies 4 Pack Long Range",
+           "cost": "$30", "ebay_price": "$60", "flags": 0}
+    assert az.keep(row) == "restricted product"
