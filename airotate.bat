@@ -75,6 +75,19 @@ if errorlevel 2 (
     echo [WARNING] Pest sweep had issues, continuing...
 )
 
+REM Step 0-FCC: eBay requires an FCC ID item specific on RF emitters and removes
+REM listings that lack one under the Electronic equipment policy -- nine hides in
+REM four days (Retevis x6, pxton, ATPSTOGO, talomen), the last one gone 22 minutes
+REM after creation. Runs BEFORE the scrape so a listing created yesterday is fixed
+REM or ended before eBay gets to it. Fix from the Amazon source when it carries an
+REM FCC ID; end only when it does not. Never touches a compliant listing.
+echo/
+echo [STEP 0-FCC] RF listings missing an FCC ID (fix from Amazon, else end)...
+python ai_ebay_fcc_guard.py
+if errorlevel 1 (
+    echo [WARNING] FCC guard had issues, continuing...
+)
+
 REM Step 0-ALT: Rescue the PAID eBay orders behind "item_not_supported" failures.
 REM Step 0-UNSUP (next) blacklists the ASIN and ends the listing, which stops the
 REM bleeding but does nothing for the order already paid for -- today that ends in

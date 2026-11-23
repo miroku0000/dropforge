@@ -44,6 +44,10 @@ METRICS = [
     ("IRC flagged", re.compile(r"Scraped (\d+) flagged listing"), "last"),
     ("ASINs relisted", re.compile(r"Submitting (\d+) ASINs to PriceYak"), "last"),
     ("ASINs scraped", re.compile(r"Total ASINs extracted: (\d+)"), "last"),
+    # Step 0-FCC. Both halves matter in the daily report: a fix keeps a listing
+    # alive, an ending is inventory we chose to lose rather than let eBay remove.
+    ("RF listings FCC-fixed", re.compile(r"FCC GUARD .*?\|\s*fixed (\d+)"), "last"),
+    ("RF listings ended (no FCC)", re.compile(r"FCC GUARD .*?\|\s*ended (\d+)"), "last"),
 ]
 
 STEP_RE = re.compile(r"\[STEP ([^\]]+)\]\s*(.*)")
