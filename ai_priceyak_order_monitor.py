@@ -56,6 +56,7 @@ import logging
 
 import requests
 from notify import send
+import cancel_request_draft
 
 logging.basicConfig(
     level=logging.INFO,
@@ -201,6 +202,7 @@ def classify(orders, untracked_hours, now, waiting_hours=2.0, max_age_days=30.0,
             "ebay_order": o.get("destination_order_id", ""),
             "reason": reason, "age_h": age_h, "locked": _is_locked(o),
             "state": o.get("state"),
+            "title": (((o.get("items") or [{}])[0].get("listing") or {}).get("title") or ""),
         }
         if o.get("state") == "failure":
             if reason in FUNDING_REASONS:
@@ -279,6 +281,18 @@ def main():
                 log.info(f"retry {rec['id']} ({rec['reason']}) -> HTTP {code}: {body}")
                 retried.append((rec, f"HTTP {code}"))
 
+    # Orders the supplier still cannot fill after two days: write a "please cancel"
+    # message for Randy to send. Draft only -- see cancel_request_draft.py.
+    cancel_due = [r for r in retry if cancel_request_draft.due(r)]
+    if not args.dry_run:
+        for rec in cancel_due:
+            try:
+                path = cancel_request_draft.write(rec)
+                if path:
+                    log.info(f"cancel-request draft written: {path}")
+            except OSError as e:
+                log.warning(f"cancel-request draft for {rec['ebay_order']} not written ({e})")
+
     # Console report
     print("=" * 64)
     print(f"PRICEYAK ORDER MONITOR  (scanned {len(orders)})")
@@ -288,6 +302,7 @@ def main():
     print(f"  stuck / untracked >{args.untracked_hours:.0f}h:        {len(stuck)}")
     print(f"  unsupported (need alt source): {len(unsupported)}")
     print(f"  speed (delivery window blown): {len(speed)}")
+    print(f"  ask buyer to cancel (draft):   {len(cancel_due)}")
     for label, group in (("ADD MONEY", add_money), ("UNSUPPORTED", unsupported),
                          ("SPEED", speed), ("WAITING", waiting), ("RETRY", retry),
                          ("STUCK", stuck)):
@@ -339,6 +354,13 @@ def main():
             lines.append(f"RETRY: {len(retry)} order(s) failed (non-funding) and need a retry.")
         for r in retry[:8]:
             lines.append(f"  {r['id']} {r['buyer']} ({r['reason']})")
+    if cancel_due:
+        prio = "high"
+        lines.append(f"ASK BUYER TO CANCEL: {len(cancel_due)} order(s) out of stock at the supplier for "
+                     f"{cancel_request_draft.DRAFT_AFTER_HOURS}h+. A message is drafted (not sent) in "
+                     f"{cancel_request_draft.DRAFT_DIR}. Do NOT cancel as out of stock -- that is a defect.")
+        for r in cancel_due[:8]:
+            lines.append(f"  ebay={r['ebay_order']} {r['buyer']} ({r['age_h']:.0f}h)")
     if stuck:
         lines.append(f"STUCK: {len(stuck)} order(s) >{args.untracked_hours:.0f}h with no tracking.")
         for r in stuck[:8]:
