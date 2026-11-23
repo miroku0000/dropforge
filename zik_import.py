@@ -14,6 +14,7 @@ with an "ASIN" column.
 
 Usage:
     python zik_import.py ..\\data\\zik\\autopilot_196953_20261122.txt --max 150 [--dry-run]
+    python zik_import.py --backlog --max 60      # best unsubmitted rows from every saved scan
     python zik_import.py --report
 """
 
@@ -128,16 +129,29 @@ def main():
     ap.add_argument("file", nargs="?")
     ap.add_argument("--max", type=int, default=150, help="most ASINs to submit this run")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--backlog", action="store_true",
+                    help="pool every saved Autopilot scan (data/zik/autopilot_*.txt) instead of one file")
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
 
     if args.report:
         report()
         return 0
-    if not args.file:
-        ap.error("give a scan file, or --report")
+    if not args.file and not args.backlog:
+        ap.error("give a scan file, --backlog, or --report")
 
-    rows = parse(args.file)
+    if args.backlog:
+        # Every Autopilot scan saved so far, best sellers first. Zik does not seem to
+        # return a product twice, so yesterday's unsubmitted rows only exist in the files.
+        import glob
+        pooled = {}
+        for path in glob.glob(os.path.join(DATA_DIR, "zik", "autopilot_*.txt")):
+            for asin, sales in parse(path):
+                pooled[asin] = max(pooled.get(asin, 0), sales)
+        rows = sorted(pooled.items(), key=lambda x: -x[1])
+        args.file = "autopilot backlog"
+    else:
+        rows = parse(args.file)
     import batch_uploader as bu
     from listing_prefilter import filter_asins
     token = bu.login(bu.account_id, bu.api_key)

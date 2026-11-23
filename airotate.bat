@@ -492,6 +492,44 @@ if errorlevel 1 (
     echo [WARNING] Relist proven sellers had issues, continuing...
 )
 
+REM Step 3z: Zik Analytics sourcing (2026-11-22). Our own scrape picks from Amazon with
+REM no evidence a product sells on eBay; Zik's Autopilot starts from the eBay side
+REM (Amazon-sourced items a competitor sold in the last 30 days). The scan runs in the
+REM automation browser, where Randy signed in to Zik by hand -- if that session is gone
+REM the script says so, pushes a notification and this step is skipped. The best 60
+REM new products a day go to PriceYak as a tagged group (data\zik_cohort.jsonl) so
+REM they can be read apart from normally sourced listings (zik_import.py --report).
+echo/
+echo [STEP 3z] Zik Autopilot scan and import...
+python ai_zik_autopilot_scan.py --min-sales 2 --max-price 225
+if errorlevel 1 (
+    echo [WARNING] Zik Autopilot scan had issues, continuing...
+)
+REM Import from every saved scan, not just today's: Zik does not repeat a product.
+python zik_import.py --backlog --max 60
+if errorlevel 1 (
+    echo [WARNING] Zik import had issues, continuing...
+)
+python zik_import.py --report
+
+REM Step 3z2 (Sundays): which dropshippers sell what we have sold, and what else do
+REM they sell? About 30 minutes, so weekly. It only WRITES data\zikulk_*.txt -- the
+REM Bulk Scanner gives no brand-risk flag, so those products are reviewed before
+REM anyone runs zik_import.py on them.
+for /f %%D in ('powershell -NoProfile -Command "(Get-Date).DayOfWeek"') do set ZIK_DOW=%%D
+if /I not "%ZIK_DOW%"=="Sunday" goto after_zik_weekly
+echo/
+echo [STEP 3z2] Zik competitor search and bulk scan (weekly)...
+python ai_zik_competitors.py --limit 50
+if errorlevel 1 (
+    echo [WARNING] Zik competitor search had issues, continuing...
+)
+python ai_zik_bulk_scan.py --limit 15
+if errorlevel 1 (
+    echo [WARNING] Zik bulk scan had issues, continuing...
+)
+:after_zik_weekly
+
 REM Step 3w: Map search keywords to eBay categories so Step 4 can lean its URL draw
 REM toward categories shoppers actually open (sourcing_weights.py, 2026-11-20).
 REM 3,000 Taxonomy calls a run (5,000/day quota); the ~23,000-keyword list was

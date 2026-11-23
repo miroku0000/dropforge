@@ -152,6 +152,10 @@ def start_scan(page, name, args):
     _fill(page, "pricemin", args.min_price)
     _fill(page, "pricemax", args.max_price)
     _fill(page, "numberOfProductsmax", args.products)
+    # Profit % max must be sent as a real number. Left as the form remembers it (0), or
+    # after the form's reset button (blank), the scan completes with 0 products -- five
+    # empty scans on 2026-11-22 before this was found.
+    _fill(page, "profitmax", 1000)
     prime = page.locator("#onlyPrime")
     if prime.is_checked() != (not args.any_shipping):
         prime.click(force=True)
@@ -177,9 +181,12 @@ def wait_done(page, name, timeout_s=SCAN_TIMEOUT_S):
 def read_scan(page, name):
     page.get_by_text(name, exact=True).first.click()
     page.wait_for_url(re.compile(r"autopilotscan/\d+"), timeout=60000)
-    page.wait_for_selector("tbody tr a[href*='amazon.com']", timeout=60000)
-    page.wait_for_timeout(1500)
     scan_id = re.search(r"autopilotscan/(\d+)", page.url).group(1)
+    try:
+        page.wait_for_selector("tbody tr a[href*='amazon.com']", timeout=45000)
+    except Exception:
+        return scan_id, []                      # "No Data Available"
+    page.wait_for_timeout(1500)
     return scan_id, page.evaluate(ROWS_JS)
 
 
@@ -207,6 +214,13 @@ def main():
             if page.get_by_text("Start New Scan", exact=True).count() == 0:
                 print("ZIK NOT SIGNED IN (or page changed): %s" % page.url)
                 print("Open the automation browser and sign in to app.zikanalytics.com with Google.")
+                try:
+                    from notify import send
+                    send("Zik signed out", "The automation browser is no longer signed in to Zik, so "
+                         "today's Zik scan was skipped. Open it and sign in to app.zikanalytics.com "
+                         "with Google.", priority="default", tags="warning")
+                except Exception:
+                    pass
                 return 2
             if not args.reuse:
                 start_scan(page, name, args)
