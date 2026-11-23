@@ -32,6 +32,19 @@ def save(terms, path=PRIORITY_FILE):
             f.write(t.strip().lower() + "\n")
 
 
+def add(terms, path=PRIORITY_FILE):
+    """Append terms to today's list (ai_zik_explorer.py, after the trending step rewrote it)."""
+    have = load(path)
+    new = list(dict.fromkeys(t.strip().lower() for t in terms if t.strip() and t.strip().lower() not in have))
+    if not new:
+        return 0
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        for t in new:
+            f.write(t + "\n")
+    return len(new)
+
+
 def put_first(drawn, all_urls, terms, max_urls=0):
     """(urls, n_forced): priority URLs first, then the draw, cut back to the draw's size."""
     if not terms:

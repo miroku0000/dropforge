@@ -129,6 +129,14 @@ def main():
     # Terms the pest gate rejected never reach amazon_urls.txt, so listing them here is harmless.
     import priority_terms
     priority_terms.save(terms)
+    # Zik's trending dropshippers go on the followed list (ai_zik_follow_scan.py scans them).
+    import zik_follow
+    state = zik_follow.load()
+    # Weight 50: Zik has verified these as dropshippers, so they are scanned before the
+    # sellers Product Explorer turns up (a few hits each, many of them brand stores).
+    new = zik_follow.add(state, {s["seller"]: 50 for s in sellers}, "trending")
+    zik_follow.save(state)
+    print("followed sellers: %d new from the trending list, now %s" % (new, zik_follow.summary(state)))
     for t in added[:12]:
         print("   + " + t)
     return 0

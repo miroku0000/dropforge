@@ -532,36 +532,55 @@ python zik_import.py --backlog --max 150
 if errorlevel 1 (
     echo [WARNING] Zik import had issues, continuing...
 )
-python zik_import.py --report
-REM Zik's trending eBay niches become Amazon searches for the normal scrape, and its
-REM trending-dropshipper list is saved for the Sunday bulk scan.
+REM Turbo Scanner: one Amazon category a day (rotating), ranked by eBay sales. Its own
+REM daily cap, because its eBay-wide sales counts would crowd out the Autopilot rows.
+python ai_zik_turbo_scan.py
+if errorlevel 1 (
+    echo [WARNING] Zik Turbo scan had issues, continuing...
+)
+python zik_import.py --turbo --max 40
+if errorlevel 1 (
+    echo [WARNING] Zik Turbo import had issues, continuing...
+)
+REM Zik's trending eBay niches become Amazon searches the scrape runs first, and its
+REM trending dropshippers go on the followed-seller list (zik_follow.py).
 python ai_zik_trending.py --min-price %MIN_PRICE%
 if errorlevel 1 (
     echo [WARNING] Zik trending had issues, continuing...
 )
+REM Product Explorer: hot dropshipped products (VeRO and risky items excluded). Their
+REM sellers join the followed list; the best product titles join today's priority searches.
+python ai_zik_explorer.py --min-price %MIN_PRICE%
+if errorlevel 1 (
+    echo [WARNING] Zik Product Explorer had issues, continuing...
+)
 
-REM Step 3z2 (Sundays): which dropshippers sell what we have sold, and what else do
-REM they sell? About 30 minutes, so weekly. Zik's ten top trending dropshippers are
-REM scanned too. The Bulk Scanner gives no brand-risk flag, so rows are checked
-REM against our own brand blacklist (brand_flags.py) before the best 60 are
-REM submitted as the "bulk" slice of the Zik group.
+REM Step 3z2 (Sundays): which dropshippers make sales on products we have sold?
+REM They join the followed list too. About 15 minutes, so weekly.
 for /f %%D in ('powershell -NoProfile -Command "(Get-Date).DayOfWeek"') do set ZIK_DOW=%%D
 if /I not "%ZIK_DOW%"=="Sunday" goto after_zik_weekly
 echo/
-echo [STEP 3z2] Zik competitor search and bulk scan (weekly)...
+echo [STEP 3z2] Zik competitor search (weekly)...
 python ai_zik_competitors.py --limit 50
 if errorlevel 1 (
     echo [WARNING] Zik competitor search had issues, continuing...
 )
-python ai_zik_bulk_scan.py --limit 10 --trending 10
+:after_zik_weekly
+
+REM Followed sellers: queue a few new stores in Zik's Bulk Scanner and read the
+REM Amazon-matched items of stores queued on an earlier day. Each store is scored and
+REM dropped if it yields nothing usable. Rows are checked against our brand blacklist
+REM and restricted product types; the best 60 go in as the "bulk" slice.
+python ai_zik_follow_scan.py --queue 8 --read 10
 if errorlevel 1 (
-    echo [WARNING] Zik bulk scan had issues, continuing...
+    echo [WARNING] Zik followed-seller scan had issues, continuing...
 )
 python zik_import.py --bulk --max 60
 if errorlevel 1 (
-    echo [WARNING] Zik bulk import had issues, continuing...
+    echo [WARNING] Zik followed-seller import had issues, continuing...
 )
-:after_zik_weekly
+python zik_import.py --report
+
 
 REM Step 3w: Map search keywords to eBay categories so Step 4 can lean its URL draw
 REM toward categories shoppers actually open (sourcing_weights.py, 2026-11-20).

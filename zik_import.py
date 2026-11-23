@@ -99,6 +99,8 @@ def slice_of(source):
     name = os.path.basename(str(source or "")).lower()
     if name.startswith("bulk"):
         return "bulk"
+    if name.startswith("turbo"):
+        return "turbo"
     m = re.match(r"autopilot_\d+_\d+_([a-z0-9]+)\.txt$", name)
     return m.group(1) if m else "base"
 
@@ -222,7 +224,9 @@ def main():
     ap.add_argument("--backlog", action="store_true",
                     help="pool every saved Autopilot scan (data/zik/autopilot_*.txt) instead of one file")
     ap.add_argument("--bulk", action="store_true",
-                    help="use the newest Bulk Scanner file (data/zik/bulk_<date>.txt)")
+                    help="pool the followed-seller scans (data/zik/bulk_<date>.txt)")
+    ap.add_argument("--turbo", action="store_true",
+                    help="pool the Turbo Scanner category scans (data/zik/turbo_*.txt)")
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
 
@@ -230,21 +234,19 @@ def main():
         report()
         return 0
     import glob
-    if args.bulk:
-        files = sorted(glob.glob(os.path.join(DATA_DIR, "zik", "bulk_[0-9]*[0-9].txt")))
-        if not files:
-            print("no bulk scan file yet")
-            return 0
-        args.file = files[-1]
-    if not args.file and not args.backlog:
-        ap.error("give a scan file, --backlog, --bulk, or --report")
+    pattern = ("autopilot_*.txt" if args.backlog else "bulk_[0-9]*[0-9].txt" if args.bulk
+               else "turbo_*.txt" if args.turbo else None)
+    if not args.file and not pattern:
+        ap.error("give a scan file, --backlog, --bulk, --turbo, or --report")
 
-    if args.backlog:
-        # Every Autopilot scan saved so far, best sellers first. Zik does not seem to
+    if pattern:
+        # Every scan of that kind saved so far, best sellers first. Zik does not seem to
         # return a product twice, so yesterday's unsubmitted rows only exist in the files.
-        pooled, origin = pool(glob.glob(os.path.join(DATA_DIR, "zik", "autopilot_*.txt")))
+        # Each kind has its own daily cap so one source cannot crowd out the others
+        # (Turbo's sales counts are eBay-wide and dwarf Autopilot's per-listing ones).
+        pooled, origin = pool(glob.glob(os.path.join(DATA_DIR, "zik", pattern)))
         rows = sorted(pooled.items(), key=lambda x: -x[1])
-        args.file = "autopilot backlog"
+        args.file = pattern
     else:
         rows = parse(args.file)
         origin = os.path.basename(args.file)

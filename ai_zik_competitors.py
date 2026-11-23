@@ -167,6 +167,17 @@ def main():
             page.close()
 
     ranked = rank(results, own_sellers(results))
+    # Sellers making sales on products we have sold go on the followed list, where
+    # ai_zik_follow_scan.py scans their stores for Amazon-matched items.
+    try:
+        import zik_follow
+        state = zik_follow.load()
+        new = zik_follow.add(state, {s["seller"]: min(10, s["sales_on_ours"]) for s in ranked
+                                     if s.get("sales_on_ours", 0) >= 2}, "competitor")
+        zik_follow.save(state)
+        print("followed sellers: %d new, now %s" % (new, zik_follow.summary(state)))
+    except Exception as e:
+        print("followed-seller list not updated (%s)" % str(e).splitlines()[0][:80])
     os.makedirs(OUT_DIR, exist_ok=True)
     path = os.path.join(OUT_DIR, "competitors_%s.json" % datetime.date.today().strftime("%Y%m%d"))
     with open(path, "w", encoding="utf-8") as f:
