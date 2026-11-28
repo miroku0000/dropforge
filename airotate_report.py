@@ -50,6 +50,10 @@ METRICS = [
     ("RF listings ended (no FCC)", re.compile(r"FCC GUARD .*?\|\s*ended (\d+)"), "last"),
 ]
 
+# An [ERROR] QUOTA line (airotate.bat, 2026-11-28) means an eBay step inspected
+# NOTHING. It must reach the digest as an urgent issue, never be summarised away
+# -- the failure mode it replaces was Step 8/10 exiting 0 on ErrorCode 518.
+QUOTA_RE = re.compile(r"\[ERROR\]\s*QUOTA:\s*(.*)", re.IGNORECASE)
 STEP_RE = re.compile(r"\[STEP ([^\]]+)\]\s*(.*)")
 WARN_RE = re.compile(r"\[WARNING\]\s*(.*)", re.IGNORECASE)
 ERR_RE = re.compile(r"^(Traceback \(most recent call last\)|[A-Za-z_][\w.]*(Error|Exception): )")
@@ -108,6 +112,13 @@ def parse(path):
             steps.append(cur)
             continue
 
+        mq = QUOTA_RE.search(line)
+        if mq:
+            st = cur or _orphan(steps)
+            st["warnings"].append("QUOTA: " + mq.group(1).strip()[:120])
+            st["quota"] = True
+            continue
+
         mw = WARN_RE.search(line)
         if mw and not mw.group(1).lower().startswith(("min ratings", "no push")):
             st = cur or _orphan(steps)
@@ -156,10 +167,28 @@ def build_digest(steps, metrics, times):
     handled = [s for s in steps if s["n_errors"] and not s["crashed"]]
     n_ok = len(steps) - len(issues)
 
+    quota = [s for s in steps if s.get("quota")]
     if not steps:
         title = "airotate: NO OUTPUT"
         body = "No steps were parsed from the run log -- the pipeline may not have started."
         return title, body, "urgent", {"steps": 0, "ok": 0, "issues": 0, "failed": 0}
+
+    if quota:
+        title = ("airotate: eBay QUOTA EXHAUSTED -- step(s) %s inspected nothing"
+                 % ", ".join(s["id"] for s in quota[:4]))
+        prio = "urgent"
+        ql = ["!!! eBay call quota hit. These steps did NO work -- NOT an all-clear:"]
+        ql += ["    [%s] %s" % (s["id"], (s["warnings"] or [""])[0][:90]) for s in quota]
+        ql.append("")
+        ql.append("%d steps -- %d ok, %d with issues" % (len(steps), n_ok, len(issues)))
+        if times.get("started"):
+            ql.append("%s  ->  %s" % (times["started"], times.get("finished", "(unfinished)")))
+        if metrics:
+            ql.append("")
+            ql.append(" | ".join("%s: %s" % (k, v) for k, v in metrics.items()))
+        qs = {"steps": len(steps), "ok": n_ok, "issues": len(issues),
+              "failed": len(failed), "quota_steps": [s["id"] for s in quota]}
+        return title, chr(10).join(ql), prio, qs
 
     critical = [s for s in failed if s["id"] in CRITICAL_STEPS]
     if critical:

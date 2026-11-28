@@ -691,7 +691,10 @@ python test_ebay_utils.py --min-description-rating 8 --min-title-rating 8
 
   rem python test_ebay_utils_batch.py --batch --min-description-rating 9 --min-title-rating 9 --two-phase
 
-if errorlevel 1 (
+if errorlevel 2 (
+    echo [ERROR] QUOTA: Step 8 stopped on eBay ErrorCode 518 - nothing was optimized.
+    echo [ERROR] This is NOT an all-clear. Later eBay steps this run may also be starved.
+) else if errorlevel 1 (
     echo [WARNING] OpenAI optimization had issues
 )
 echo "test_ebay_utils using openai is complete"
@@ -732,7 +735,9 @@ REM Step 10: Generate report
 echo/
 echo [STEP 10] Generating listing ratings report...
 python generate_listing_ratings_report.py
-if errorlevel 1 (
+if errorlevel 2 (
+    echo [ERROR] QUOTA: Step 10 stopped on eBay ErrorCode 518 - no ratings report produced.
+) else if errorlevel 1 (
     echo [WARNING] Report generation failed
 )
 echo "Listing ratings report complete"

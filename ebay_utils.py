@@ -12,6 +12,7 @@ for _s in (sys.stdout, sys.stderr):
         pass
 import base64
 from listing_ai_stats import log_entry
+import quota_guard as _quota_guard
 from datetime import datetime
 import requests
 import config
@@ -1835,6 +1836,11 @@ def get_all_active_listings():
                     print(
                         f"[ERROR] Page {page_number}: {error.get('ErrorCode')} - {error.get('ShortMessage')}"
                     )
+                # Quota exhaustion must NOT look like an empty catalogue
+                # (2026-11-28): this branch returned [], so three airotate
+                # steps reported "no active listings" and exited 0 when the
+                # real cause was ErrorCode 518 and nothing was inspected.
+                _quota_guard.raise_if_quota(result, "GetMyeBaySelling")
                 break
 
             active_list = result.get("ActiveList", {})
@@ -1895,6 +1901,14 @@ def get_all_active_listings():
             print(f"[ERROR] SDK ConnectionError on page {page_number}: {ce}")
             if ce.response:
                 print(f"[ERROR] SDK Response Dict: {ce.response.dict()}")
+            # See the note above -- a 518 here is a quota refusal, not "no items".
+            _resp = None
+            try:
+                _resp = ce.response.dict() if ce.response is not None else None
+            except Exception:
+                _resp = None
+            if _quota_guard.is_quota_error(ce) or _quota_guard.is_quota_error(_resp):
+                raise _quota_guard.QuotaExhausted("GetMyeBaySelling", str(ce))
             traceback.print_exc()
             break
         except Exception as e:
@@ -2588,6 +2602,8 @@ def _strip_openai_tag(text: str) -> str:
 def get_missing_item_specifics_report(
     MIN_DESCRIPTION_RATING: int = 10,
     MIN_TITLE_RATING: int = 10,
+    max_listings: int = None,
+    rotation_state_path: str = None,
 ):
     """
     Scans all active listings, fills missing specifics, and optionally
@@ -2602,6 +2618,17 @@ def get_missing_item_specifics_report(
     if not listings:
         print("[INFO] No active listings found to generate report.")
         return []
+
+    # Per-run cap + rotation (2026-11-28). One GetItem per listing in this
+    # loop is what spent the entire daily allowance when it walked all 5,689
+    # listings, starving the policy gate in the same week two listings were
+    # hidden for exactly the content that gate exists to strip.
+    _rot_state = None
+    if max_listings:
+        import step8_rotation as _rot
+        _rot_path = rotation_state_path or _rot.STATE_FILE
+        listings, _rot_state, _rot_info = _rot.next_slice(listings, max_listings, _rot_path)
+        print("[INFO] " + _rot.summary_line(_rot_info))
 
     total = len(listings)
     updated_titles = 0
@@ -3023,6 +3050,11 @@ def get_missing_item_specifics_report(
         log_entry(log_data)
         report.append(report_entry)
 
+    if _rot_state is not None:
+        import step8_rotation as _rot
+        _rot.mark_done(_rot_state, listings, rotation_state_path or _rot.STATE_FILE)
+        print("[INFO] Step 8 rotation: %d listing(s) done in cycle %d."
+              % (len(_rot_state.get("done") or []), _rot_state.get("cycle", 1)))
     print("\n" + "=" * 30 + " Report Generation Complete " + "=" * 30)
     print(
         f"Processed {len(report)} listings — {updated_titles} titles and {updated_desc} descriptions updated."

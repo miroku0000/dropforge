@@ -9,6 +9,7 @@ from datetime import datetime
 import os
 import sys
 from ebay_utils import get_all_active_listings
+import quota_guard
 
 def generate_ratings_report():
     """Generate current_listing_ratings.csv from ai_listing_stats.csv"""
@@ -188,6 +189,11 @@ def generate_ratings_report():
         
         return True
         
+    except quota_guard.QuotaExhausted:
+        # Re-raised to the caller so the exit code says QUOTA, not "failed"
+        # (2026-11-28): this step used to receive [] from a swallowed 518 and
+        # happily report "Found 0 active listings".
+        raise
     except Exception as e:
         print(f"Error generating report: {str(e)}")
         import traceback
@@ -195,5 +201,8 @@ def generate_ratings_report():
         return False
 
 if __name__ == "__main__":
-    success = generate_ratings_report()
+    try:
+        success = generate_ratings_report()
+    except quota_guard.QuotaExhausted as qe:
+        sys.exit(quota_guard.report_and_exit(qe))
     sys.exit(0 if success else 1)

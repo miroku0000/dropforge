@@ -45,6 +45,8 @@ logging.info("[DEBUG] Imported ebay_utils")
 import json
 import copy
 import argparse
+import sys
+import quota_guard
 import re
 from colorama import init, Fore, Style
 logging.info("[DEBUG] All imports complete")
@@ -101,6 +103,15 @@ parser.add_argument(
     type=int,
     default=10,
     help="Number of listings to sample for analysis (default: 10)"
+)
+
+parser.add_argument(
+    "--max-listings",
+    type=int,
+    default=800,
+    help="Listings to optimize per run (rotating slice; 0 = whole catalogue). "
+         "Default 800: one GetItem per listing here spent the entire daily eBay "
+         "allowance on 2026-11-27 and starved the policy gate.",
 )
 
 parser.add_argument(
@@ -260,9 +271,15 @@ else:
     log_print("summarize_only is false")
 
 logging.info("\n" + "=" * 30 + " Generating Missing Specifics Report " + "=" * 30)
-final_report = ebay_utils.get_missing_item_specifics_report(
-    MIN_DESCRIPTION_RATING, MIN_TITLE_RATING
-)
+try:
+    final_report = ebay_utils.get_missing_item_specifics_report(
+        MIN_DESCRIPTION_RATING, MIN_TITLE_RATING,
+        max_listings=args.max_listings,
+    )
+except quota_guard.QuotaExhausted as _qe:
+    # Never again report quota exhaustion as "no active listings" and exit 0
+    # (2026-11-28). airotate's `if errorlevel 1` has to be able to see this.
+    sys.exit(quota_guard.report_and_exit(_qe, logging))
 
 if final_report:
     log_print(
