@@ -988,8 +988,14 @@ def get_oauth_token(sandbox=False):
 
     data = {
         "grant_type": "client_credentials",
-        # Try without any scope - will get default scopes for the app
-        "scope": "",
+        # The basic public scope is REQUIRED, not optional. Requesting "" still
+        # returns HTTP 200 with an access token -- but that token carries NO
+        # scopes, so every Commerce/Taxonomy call answers 403. Measured
+        # 2026-11-28 on category 11776: scope="" -> 403, api_scope -> 200 with
+        # 20 aspects. That 403 is why the category-specifics cache filled with
+        # 3,294 empty results and listings were created with no item specifics
+        # (2,083 dest_error_21919303 in one day).
+        "scope": "https://api.ebay.com/oauth/api_scope",
     }
 
     try:
@@ -1007,8 +1013,15 @@ def get_custom_label(item_id):
     return details.get("CustomLabel", "")
 
 
+class CategorySpecificsUnavailable(RuntimeError):
+    """Taxonomy returned no aspects for a category.
+
+    Raised so @cache never persists a failure -- see get_category_specifics.
+    """
+
+
 @cache(dir=CACHE_DIR_CATEGORY_SPECIFICS)
-def get_category_specifics(category_id, marketplace_id="EBAY_US"):
+def _category_specifics_cached(category_id, marketplace_id="EBAY_US"):
     """
     Fetch required, preferred, and ALL available item specifics for a given category ID
     using the eBay Commerce Taxonomy API.
@@ -1080,14 +1093,50 @@ def get_category_specifics(category_id, marketplace_id="EBAY_US"):
             )
             return {"required": [], "preferred": [], "all_available": []}
 
-    # First attempt: default marketplace
+    # First attempt: default marketplace.
     result = fetch_specifics(marketplace_id)
     if not result["all_available"]:
+        # Retry on the Motors marketplace. Two bugs here until 2026-11-28:
+        # the id was "EBAY-MOTORS" (hyphen) which is not a valid
+        # X-EBAY-C-MARKETPLACE-ID, and the result was assigned
+        # unconditionally -- so a failed retry overwrote a good first answer
+        # with an empty dict. Now it only wins if it actually found aspects.
         print(
-            f"[INFO] No specifics found for CategoryID {category_id} with marketplace '{marketplace_id}'. Retrying with 'EBAY-MOTORS'."
+            f"[INFO] No specifics for CategoryID {category_id} on '{marketplace_id}'. Retrying on 'EBAY_MOTORS'."
         )
-        result = fetch_specifics("EBAY-MOTORS")
+        retry = fetch_specifics("EBAY_MOTORS")
+        if retry.get("all_available"):
+            result = retry
+    if not result.get("all_available"):
+        # Raise rather than return empty, so @cache stores NOTHING. The cache
+        # held 3,294 entries of {'required': [], 'preferred': [], ...} dating
+        # back to Oct 2025 (2026-11-28): every failure was persisted forever,
+        # the function never re-queried, and every listing was created with no
+        # item specifics -- 2,083 dest_error_21919303 rejections in one day.
+        # The public wrapper below turns this back into the empty dict callers
+        # expect, so only the CACHING behaviour changes.
+        raise CategorySpecificsUnavailable(
+            "no aspects returned for category %s" % category_id)
     return result
+
+
+def get_category_specifics(category_id, marketplace_id="EBAY_US"):
+    """Required / preferred / all available item specifics for a category.
+
+    Thin wrapper over the cached fetch: a failure must not be written to the
+    cache (see the note above), but callers still get the empty-dict shape.
+    """
+    if not category_id:
+        print("[WARNING] Skipping category specifics lookup: Category ID missing.")
+        return {"required": [], "preferred": [], "optional": [], "all_available": []}
+    try:
+        return _category_specifics_cached(category_id, marketplace_id)
+    except CategorySpecificsUnavailable as e:
+        print("[WARNING] category specifics unavailable (NOT cached): %s" % e)
+        return {"required": [], "preferred": [], "optional": [], "all_available": []}
+    except Exception as e:
+        print("[ERROR] category specifics lookup failed (NOT cached): %s" % e)
+        return {"required": [], "preferred": [], "optional": [], "all_available": []}
 
 
 def refresh_oauth_token(refresh_token, app_id, cert_id):
