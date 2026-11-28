@@ -56,7 +56,8 @@ import requests
 
 import config
 from policy_content_filter import (classify, strip_violations, unescape_description, scan,
-                                   external_refs, strip_external_refs)
+                                   external_refs, strip_external_refs,
+                                   residual_is_infra_only)
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s",
@@ -169,6 +170,7 @@ def main():
     counts = {"CLEAN": 0, "LOW": 0, "INFRA": 0, "HIGH": 0}
     stripped, quarantined, hidden_found, checked = [], [], [], 0
     extref_stripped, extref_quarantined = [], []
+    beacon_only = []
     quota_hit = False
     errors = 0
 
@@ -214,6 +216,17 @@ def main():
             log.warning("  EXTREF %s asin=%s kinds=%s hosts=%s", iid, asin, kinds, hosts[:4])
             if args.apply:
                 clean, removed, residual = strip_external_refs(raw)
+                if residual and residual_is_infra_only(residual):
+                    # PriceYak's own beacon <img> cannot be stripped without
+                    # risking product imagery (verified 2026-11-28). Log it;
+                    # quarantining would block hundreds of ASINs from relisting
+                    # over infrastructure we do not control.
+                    beacon_only.append((iid, asin, hosts))
+                    log.info("  -> beacon/infra-only residual on %s; logged, NOT quarantined", iid)
+                    gate_log({"ts": datetime.datetime.now().isoformat(), "iid": iid,
+                              "asin": asin, "action": "infra_residual_logged",
+                              "hosts": hosts[:5], "kinds": kinds})
+                    continue
                 if residual:
                     quarantine(asin, "un-strippable external reference: %s"
                                % ";".join("%s@%s" % (k, h) for k, h, _ in residual[:3]))
@@ -284,6 +297,7 @@ def main():
     log.info("  already hidden   : %d  %s", len(hidden_found), hidden_found[:5])
     log.info("  external refs stripped   : %d", len(extref_stripped))
     log.info("  external refs quarantined: %d", len(extref_quarantined))
+    log.info("  beacon/infra residual logged (NOT quarantined): %d", len(beacon_only))
     if errors:
         log.warning("  per-listing errors skipped: %d", errors)
     if counts.get("INFRA"):

@@ -109,7 +109,56 @@ CONTACT_INFO_PHRASE = re.compile(
     r"|customer\s+service\s+(?:number|line|phone|at)"
     r"|(?:phone|telephone)\s+number", re.I)
 _NEAR_NUMBER = re.compile(r"(?:\d[\s.\-()]?){7,}")
-CONTACT_NUMBER_WINDOW = 40
+# 40 was too tight. The HARBOUR block (listing 227636837547, ASIN B0FH13LW5S,
+# hidden 2026-11-28) puts the first number ~120 chars after the phrase, behind a
+# company name and a street address, so the phrase only reached LOW and the HIGH
+# verdict came from a tax number coincidentally matching the US PHONE shape.
+# 200 spans a whole manufacturer contact block without reaching the next bullet.
+CONTACT_NUMBER_WINDOW = 200
+
+# Phone/fax numbers carrying an explicit label, in ANY national format. The US
+# PHONE pattern above assumes 3-3-4 grouping, so "Tel. (90) 258 3717136" scanned
+# clean on its own -- the gap this closes.
+LABELLED_PHONE = re.compile(r"""
+    \b(?:tel|telephone|phone|fax|mobile|cell|hotline|whats\s?app)\b
+    \s*(?:no\.?|number)?\s*[.:#]?\s*
+    (?:[+(]?\d[\d\s().\-]{6,22}\d)        # may open with "(" -- "Tel. (90) 258 ..." 
+""", re.X | re.I)
+
+# A country-code-prefixed number standing alone, e.g. "+90 258 3717136".
+INTL_PHONE = re.compile(r"""
+    (?<![\w\-])
+    \+\d{1,3}[\s.\-]?                     # +CC
+    (?:\(?\d{1,4}\)?[\s.\-]?){2,5}        # 2-5 groups
+    \d{2,4}
+    (?![\w\-])
+""", re.X)
+
+# Tax / company-registration identifiers. These only ever appear in a business
+# contact block -- "PAMUKKALE V.D. 332 040 2556" on the HARBOUR listing -- and
+# each requires trailing digits, so a bare "VAT" or a stray "vd" cannot match.
+TAX_ID = re.compile(r"""
+    \b(?:tax\s*(?:no|number|id)|vat\s*(?:no|number|id)?|v\.d\.|
+       gstin|abn|siret|ust-?idnr|company\s*(?:no|number|reg))\b
+    \s*[.:#]?\s*
+    \d[\d\s.\-]{4,20}\d
+""", re.X | re.I)
+
+# A parenthesised-prefix grouped number, e.g. "(90) 258 3717136". Needed because
+# redacting the "Tel." label first leaves the bare number behind, and neither
+# PHONE (US 3-3-4) nor INTL_PHONE (requires "+") matches it. Deliberately narrow:
+# a literal bracketed digit group followed by two more digit groups, which
+# dimensions ("12.4 x 8.7"), pack counts ("(Pack of 24)") and voltages
+# ("+12 V DC") cannot satisfy.
+PAREN_PHONE = re.compile(r"""
+    (?<![\w\-])
+    \(\d{1,4}\)\s*
+    \d{2,4}[\s.\-]?\d{3,8}
+    (?![\w\-])
+""", re.X)
+
+# Evidence that a "Contact Information" phrase heads a real contact block.
+_BLOCK_EVIDENCE = (LABELLED_PHONE, INTL_PHONE, PAREN_PHONE, TAX_ID, _NEAR_NUMBER)
 
 
 # PriceYak injects its own view-tracking beacon into every description it builds
@@ -177,11 +226,18 @@ def scan(text):
             high.append(m.group(0))
     # Toll-free numbers need no cue -- see TOLL_FREE above.
     high += [m.group(0) for m in TOLL_FREE.finditer(t)]
-    # "Contact Information" + an adjacent number = an off-eBay invitation.
+    # Labelled and country-code numbers are contact details by construction.
+    high += [m.group(0).strip() for m in LABELLED_PHONE.finditer(t)]
+    high += [m.group(0).strip() for m in INTL_PHONE.finditer(t)]
+    high += [m.group(0).strip() for m in PAREN_PHONE.finditer(t)]
+    high += [m.group(0).strip() for m in TAX_ID.finditer(t)]
+    # "Contact Information" heading a block that carries a number / tax id / Tel
+    # line is an off-eBay invitation; the bare phrase alone stays LOW.
     for m in CONTACT_INFO_PHRASE.finditer(t):
         near = (t[m.end():m.end() + CONTACT_NUMBER_WINDOW]
                 + " " + t[max(0, m.start() - CONTACT_NUMBER_WINDOW):m.start()])
-        (high if _NEAR_NUMBER.search(near) else low).append(m.group(0))
+        (high if any(rx.search(near) for rx in _BLOCK_EVIDENCE)
+         else low).append(m.group(0))
     low += [m.group(0) for m in OFFSITE_LOW.finditer(t)]
     low = [l for l in low if not any(l.lower() in h.lower() for h in high)]
     return {"high": sorted(set(high)), "low": sorted(set(low)), "infra": sorted(set(infra))}
@@ -201,13 +257,16 @@ def strip_violations(description, include_low=False):
     """
     if not description:
         return description, []
-    pats = ([EXTERNAL_URL, EMAIL, PHONE, TOLL_FREE, CONTACT_INFO_PHRASE, OFFSITE_HIGH]
+    pats = ([EXTERNAL_URL, EMAIL, PHONE, TOLL_FREE, LABELLED_PHONE, INTL_PHONE,
+             PAREN_PHONE, TAX_ID, CONTACT_INFO_PHRASE, OFFSITE_HIGH]
             + ([OFFSITE_LOW] if include_low else []))
 
     removed = []
 
     def clean_text_node(node):
-        # split into sentences, drop any containing a violation
+        # Sentence-level first: deleting only the phrase leaves "For any
+        # inquiries, feel free to ." which reads broken and still gestures
+        # off-eBay.
         parts = re.split(r"(?<=[.!?])\s+", node)
         keep = []
         for p in parts:
@@ -216,7 +275,27 @@ def strip_violations(description, include_low=False):
                     removed.append(p.strip())
             else:
                 keep.append(p)
-        return " ".join(keep)
+        out = " ".join(keep)
+        # Span-level safety pass (2026-11-28). Sentence splitting cannot cope
+        # with an abbreviation-heavy contact block: "ELLA IC VE DIS TICARET
+        # LTD. STI., ... V.D. 332 040 2556, Tel. (90) 258 3717136" fragments on
+        # every full stop, which separates "Tel." from its number so NEITHER
+        # fragment matches, and the number survived the strip. Redact whatever
+        # still matches, so the result is residual-free and the listing can be
+        # revised rather than quarantined.
+        for rx in pats:
+            prev = None
+            while prev != out and rx.search(out):
+                prev = out
+                m = rx.search(out)
+                if not m or not m.group(0).strip():
+                    break
+                removed.append(m.group(0).strip())
+                out = out[:m.start()] + " " + out[m.end():]
+        # tidy the punctuation left dangling by a redaction
+        out = re.sub(r"\s*,\s*(?=,|\.|$)", "", out)
+        out = re.sub(r"\s{2,}", " ", out)
+        return out
 
     # walk only the text between tags so we never corrupt the markup
     out, last = [], 0
@@ -433,6 +512,33 @@ def strip_external_refs(html):
     s = _CSS_URL.sub(kill_url, s)
     s = re.sub(r"[ \t]{2,}", " ", s)
     return s, removed, external_refs(s)
+
+
+def residual_is_infra_only(residual):
+    """True when every un-strippable reference is PriceYak's own infrastructure.
+
+    WHY (2026-11-28): strip_external_refs() deliberately refuses to delete an
+    external src/href on a CONTENT element, because that would tear real product
+    imagery out of the description. PriceYak's tracking beacon is exactly that --
+    <img src="https://eb.fixelpixel.net/pte/ebay-<id>.png"> -- so it always comes
+    back as residual, and the gate's residual branch quarantines the ASIN.
+
+    Verified on the real markup: sanitize_for_listing() removes the Google Fonts
+    <link> but leaves the beacon <img>. Running the gate over the whole catalogue
+    without this check would therefore quarantine every beacon-carrying ASIN --
+    hundreds of products blocked from relisting over infrastructure we do not
+    control and that eBay has tolerated for months. Callers use this to log the
+    beacon instead of quarantining it.
+    """
+    if not residual:
+        return False
+    for _kind, host, snippet in residual:
+        if host and INFRA_DOMAINS.search(host):
+            continue
+        if not host and snippet and INFRA_DOMAINS.search(snippet):
+            continue
+        return False
+    return True
 
 
 def sanitize_for_listing(html):
