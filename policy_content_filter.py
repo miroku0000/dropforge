@@ -73,6 +73,45 @@ PHONE = re.compile(r"""
 PHONE_CUE = re.compile(r"\b(call|phone|tel|telephone|text|dial|contact|hotline|"
                        r"customer service|support)\b", re.I)
 
+# Toll-free numbers, separators optional. WHY (2026-11-28): listing 227636561409
+# (CanDo Digi-Flex, ASIN B00NBEZWZ0) was hidden under "Offering to Buy or Sell
+# Outside of eBay". Its only trigger was the description's last line --
+#
+#     Manufacturer Contact Information 18004312830
+#
+# -- eleven digits with NO separators. PHONE above requires a separator between
+# every group, so it structurally could not match, scan() returned high: [], and
+# the gate let the listing go live. A toll-free prefix counts on its own (no cue
+# required): 1-800 numbers are not part numbers.
+#
+# False positives are held off by token boundaries, not by the prefix: a UPC
+# ("018004312830"), an EAN ("6976756941123") or an MPN ("600-100-1044-UG")
+# embeds the digits inside a longer run and the lookarounds reject those. A
+# capacity ("1800mAh", "18000mAh") has too few digits to complete the pattern.
+_TOLL_FREE_EXCHANGE = r"(?:800|833|844|855|866|877|888)"
+TOLL_FREE = re.compile(r"""
+    (?<![\w\-])                              # not inside a longer token/digit run
+    (?:1[\s.\-]?)?                           # optional country-code 1
+    \(?""" + _TOLL_FREE_EXCHANGE + r"""\)?   # toll-free exchange, maybe bracketed
+    [\s.\-]?\d{3}
+    [\s.\-]?\d{4}
+    (?![\w\-])                               # nor followed by more token chars
+""", re.X)
+
+# "Contact Information"-style phrasing. Weak on its own (Amazon uses "Contact
+# Information" as a bare spec label), so it is HIGH only when a number sits next
+# to it -- that pairing is what eBay reads as an off-eBay invitation. Alone it
+# falls through to LOW.
+CONTACT_INFO_PHRASE = re.compile(
+    r"(?:manufacturer\s+)?contact\s+information"
+    r"|contact\s+us\s+at"
+    r"|call\s+us\s+(?:at|for|on|toll)"
+    r"|customer\s+service\s+(?:number|line|phone|at)"
+    r"|(?:phone|telephone)\s+number", re.I)
+_NEAR_NUMBER = re.compile(r"(?:\d[\s.\-()]?){7,}")
+CONTACT_NUMBER_WINDOW = 40
+
+
 # PriceYak injects its own view-tracking beacon into every description it builds
 # (eb.fixelpixel.net/pte/ebay-<itemid>.png; the listing record carries
 # fixel_view_count). Measured 2026-10-17: present on 5,367 of 5,637 cached
@@ -136,6 +175,13 @@ def scan(text):
         window = t[max(0, m.start() - 60):m.end() + 60]
         if PHONE_CUE.search(window):
             high.append(m.group(0))
+    # Toll-free numbers need no cue -- see TOLL_FREE above.
+    high += [m.group(0) for m in TOLL_FREE.finditer(t)]
+    # "Contact Information" + an adjacent number = an off-eBay invitation.
+    for m in CONTACT_INFO_PHRASE.finditer(t):
+        near = (t[m.end():m.end() + CONTACT_NUMBER_WINDOW]
+                + " " + t[max(0, m.start() - CONTACT_NUMBER_WINDOW):m.start()])
+        (high if _NEAR_NUMBER.search(near) else low).append(m.group(0))
     low += [m.group(0) for m in OFFSITE_LOW.finditer(t)]
     low = [l for l in low if not any(l.lower() in h.lower() for h in high)]
     return {"high": sorted(set(high)), "low": sorted(set(low)), "infra": sorted(set(infra))}
@@ -155,7 +201,8 @@ def strip_violations(description, include_low=False):
     """
     if not description:
         return description, []
-    pats = [EXTERNAL_URL, EMAIL, PHONE, OFFSITE_HIGH] + ([OFFSITE_LOW] if include_low else [])
+    pats = ([EXTERNAL_URL, EMAIL, PHONE, TOLL_FREE, CONTACT_INFO_PHRASE, OFFSITE_HIGH]
+            + ([OFFSITE_LOW] if include_low else []))
 
     removed = []
 
@@ -183,16 +230,38 @@ def strip_violations(description, include_low=False):
     return new, removed
 
 
-def classify(title, description):
+def _specifics_text(specifics):
+    """Flatten an item-specifics mapping to one scannable string."""
+    if not specifics:
+        return ""
+    if isinstance(specifics, str):
+        return specifics
+    parts = []
+    if isinstance(specifics, dict):
+        for k, v in specifics.items():
+            parts.append(str(k))
+            if isinstance(v, (list, tuple, set)):
+                parts += [str(x) for x in v]
+            else:
+                parts.append(str(v))
+    else:
+        parts = [str(x) for x in specifics]
+    return " | ".join(parts)
+
+
+def classify(title, description, specifics=None):
     """Convenience: one verdict for a listing. Returns (severity, detail).
 
     Severity order: HIGH (seller-authored off-eBay content) > INFRA (PriceYak's
     injected beacon) > LOW (warranty boilerplate) > CLEAN.
     """
     t, d = scan(title), scan(description)
-    high = sorted(set(t["high"] + d["high"]))
-    low = sorted(set(t["low"] + d["low"]))
-    infra = sorted(set(t["infra"] + d["infra"]))
+    # specifics added 2026-11-28: a toll-free number can arrive as an item
+    # specific ("Manufacturer Contact Information"), not only in the description.
+    sp = scan(_specifics_text(specifics)) if specifics else {"high": [], "low": [], "infra": []}
+    high = sorted(set(t["high"] + d["high"] + sp["high"]))
+    low = sorted(set(t["low"] + d["low"] + sp["low"]))
+    infra = sorted(set(t["infra"] + d["infra"] + sp["infra"]))
     detail = {"high": high, "low": low, "infra": infra}
     if high:
         return "HIGH", detail

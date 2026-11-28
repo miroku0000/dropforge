@@ -101,11 +101,19 @@ def get_item(iid, token):
          "X-EBAY-API-SITEID": "0", "Content-Type": "text/xml"}
     t = requests.post(TRADING, data=body.encode("utf-8"), headers=h, timeout=60).text
     if "Call usage limit" in t or "<ErrorCode>518</ErrorCode>" in t:
-        return None, None, "QUOTA"
+        return None, None, "QUOTA", {}
     title = (re.search(r"<Title>(.*?)</Title>", t, re.S) or [None, ""])[1]
     desc = (re.search(r"<Description>(.*?)</Description>", t, re.S) or [None, ""])[1]
     hidden = "Offering to Buy or Sell Outside" in t or "is hidden until" in t
-    return title, desc, ("HIDDEN" if hidden else "ok")
+    # Item specifics too (2026-11-28): a toll-free number can arrive as a
+    # specific ("Manufacturer Contact Information"), not only in the body copy.
+    specs = {}
+    for nv in re.findall(r"<NameValueList>(.*?)</NameValueList>", t, re.S):
+        n = re.search(r"<Name>(.*?)</Name>", nv, re.S)
+        if not n:
+            continue
+        specs[n.group(1)] = re.findall(r"<Value>(.*?)</Value>", nv, re.S)
+    return title, desc, ("HIDDEN" if hidden else "ok"), specs
 
 
 def quarantine(asin, reason):
@@ -174,7 +182,7 @@ def main():
         # listing, so the run produced no summary and 399 listings went
         # uninspected. Per-listing failures are now logged and skipped.
         try:
-            title, desc, status = get_item(iid, token)
+            title, desc, status, specs = get_item(iid, token)
         except Exception as e:
             log.warning("  %s: GetItem failed (%s) -- skipping", iid, str(e)[:90])
             errors += 1
@@ -188,7 +196,7 @@ def main():
             continue
         checked += 1
         raw = unescape_description(desc)
-        sev, detail = classify(title, raw)
+        sev, detail = classify(title, raw, specs)
         counts[sev] = counts.get(sev, 0) + 1
         if status == "HIDDEN":
             hidden_found.append(iid)
@@ -229,7 +237,7 @@ def main():
                           "asin": asin, "action": "extref_stripped" if ok else "extref_revise_failed",
                           "removed": removed[:5], "hosts": hosts[:5], "kinds": kinds})
                 raw = clean
-                sev, detail = classify(title, raw)
+                sev, detail = classify(title, raw, specs)
 
         if sev != "HIGH":
             continue
