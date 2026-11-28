@@ -221,6 +221,48 @@ def save_state(s):
     json.dump(s, open(STATE_FILE, "w"), indent=1)
 
 
+def release_local_video(state, iid):
+    """Delete the local .mp4 once eBay has the bytes, and say so in the state.
+
+    WHY (2026-11-27): the pipeline downloaded every video and never removed one,
+    so data/videos grew to 29.6 GB in under a month and filled drive D: -- which
+    then truncated video_rollout_state.json itself mid-write. The upload is the
+    only reader of the local file: the fetch guard keys on st["file"] (which we
+    deliberately KEEP, so nothing re-downloads) and the upload guard on
+    st["video_id"] (set, so the path is never opened again).
+
+    Deletes only on a confirmed 2xx upload. Returns (freed_bytes, skip_reason).
+    """
+    st = state.get(iid) or {}
+    path = st.get("file")
+    if not path:
+        return 0, "no local file recorded"
+    if st.get("file_released"):
+        return 0, "already released"
+    if not st.get("video_id"):
+        return 0, "no video_id -- upload not confirmed"
+    code = st.get("upload_http")
+    if not (isinstance(code, int) and 200 <= code < 300):
+        return 0, "upload_http=%r is not 2xx" % (code,)
+    # A relisted item can point at another entry's file: 21 such pairs existed on
+    # 2026-11-27. Never delete bytes an entry that has not uploaded still needs.
+    base = os.path.basename(path)
+    for other, ov in state.items():
+        if other == iid or not isinstance(ov, dict):
+            continue
+        of = ov.get("file")
+        if of and os.path.basename(of) == base and not ov.get("video_id"):
+            return 0, "file shared with %s, which has not uploaded" % other
+    if not os.path.isfile(path):
+        st["file_released"] = True
+        return 0, "file already gone"
+    size = os.path.getsize(path)
+    os.remove(path)
+    st["file_released"] = True
+    st["file_released_bytes"] = size
+    return size, ""
+
+
 def main():
     ap = argparse.ArgumentParser(description="Amazon product video -> eBay listing video (pilot)")
     ap.add_argument("--dry-run", action="store_true", help="extract + pick only")
@@ -271,6 +313,11 @@ def main():
                 log.info("%s uploadVideo %s -> HTTP %s %s", iid, vid, code, txt[:80])
                 time.sleep(1)
                 st["video_status"] = get_video(tok, vid).get("status")
+                freed, why = release_local_video(state, iid)
+                if freed:
+                    log.info("%s released local video, %.1f MB freed", iid, freed / 1e6)
+                elif why:
+                    log.info("%s kept local video: %s", iid, why)
 
             if args.attach and st.get("video_id") and not st.get("attached"):
                 ack, msg = attach_video(tok, iid, st["video_id"])
