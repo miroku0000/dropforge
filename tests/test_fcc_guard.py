@@ -107,10 +107,21 @@ def test_passive_accessories_are_excluded_even_when_rf_words_appear(title):
     assert why.startswith("excluded")
 
 
-def test_rf_category_qualifies_without_a_title_match():
+def test_rf_category_alone_is_review_not_action():
+    """SCOPE CHANGE 2026-12-01 (change order 2026-12-01-FCC-SCOPE).
+
+    This previously asserted that an RF category qualified a listing on its own.
+    It no longer does, deliberately. The dry run of the widened guard proposed
+    ENDING 31 listings on category membership alone -- motor oil, gear oil,
+    beach towels, sunscreen, dog toys, a door handle -- because this store's
+    eBay categories are unreliable (Step 0-CAT2 exists to repair them). Since
+    the guard ends listings, a destructive action now requires title evidence
+    of a radio; category-only matches surface via needs_rf_review() instead.
+    """
     ok, why = G.in_rf_scope("Generic handheld unit, 6 pack", "119110")
-    assert ok is True
-    assert "119110" in why
+    assert ok is False
+    assert "119110" in why and "review only" in why
+    assert G.needs_rf_review("Generic handheld unit, 6 pack", "119110")[0] is True
 
 
 def test_empty_title_is_not_in_scope():

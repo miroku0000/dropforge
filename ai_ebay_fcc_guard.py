@@ -105,13 +105,23 @@ RF_TITLE = re.compile(
     r"|kids? watch|children'?s? watch|phone watch"
     r"|bluetooth|wi-?fi|cellular|lte|sim card"
     r"|drone|quadcopter|fpv|rc transmitter|radio control"
+    # RC vehicles ship with a 2.4 GHz transmitter; weather stations use a
+    # 433 MHz / WWVB sensor link. Both were previously reachable only via
+    # category, which is not actionable evidence here. Added 2026-12-01.
+    r"|rc (?:car|truck|boat|plane|helicopter|drift)|drift car"
+    r"|wireless[\w\s,'\"-]{0,24}weather station"
+    r"|weather station[\w\s,'\"-]{0,24}(?:wireless|wwvb)"
     r"|security camera|ip camera|trail camera|wireless camera"
     r"|digital (?:picture|photo) frame"
     r"|tws|wireless (?:earbud|headphone|headset|speaker)"
     r"|wi-?fi router|wireless router|range extender|wi-?fi extender|repeater"
     r"|access point|hotspot|mesh (?:wifi|network)"
     r"|air ?tag|smart tag|bluetooth tracker|key finder"
-    r"|garage door (?:opener|remote)|wireless keypad|smart lock)\b", re.I)
+    r"|garage door (?:opener|remote)|wireless keypad|smart lock)"
+    # Plurals. "Walkie Talkies" never matched the singular-only alternation --
+    # a latent gap in the original guard that category coverage masked, found
+    # 2026-12-01 when category stopped being actionable. Caught by test.
+    r"(?:e?s)?\b", re.I)
 # Cellular generations only count next to a networking word, never as a unit.
 RF_CELLULAR = re.compile(r"\b[45]\s?g\b(?=[^.]{0,60}\b(?:lte|cellular|sim|network|watch"
                          r"|tracker|hotspot|phone|wi-?fi)\b)", re.I)
@@ -194,15 +204,40 @@ def in_rf_scope(title, category):
         if WATCH_NO_RADIO.search(t):
             return False, "analogue/quartz watch, no radio"
         return False, "watch, no radio evidence"
-    if cat in RF_CATEGORIES:
-        return True, "RF category %s" % cat
     m = RF_TITLE.search(t)
     if m:
         return True, "title match %r" % m.group(0)
     m = RF_CELLULAR.search(t)
     if m:
         return True, "cellular band near a network word: %r" % m.group(0)
+    # Category membership is NOT sufficient to act. This store's categories are
+    # unreliable -- PriceYak mis-files routinely and Step 0-CAT2 exists to
+    # repair it -- so an RF category with no radio word in the title usually
+    # means a miscategorised non-radio, not an unlabelled transmitter. The
+    # 2026-12-01 dry run proposed ending 31 such listings: motor oil, gear oil,
+    # beach towels, sunscreen, dog toys, a door handle. Since this guard ENDS
+    # listings, category-only matches go to review(), never to an action.
+    # Caught by test.
+    if cat in RF_CATEGORIES:
+        return False, "RF category %s but no title radio signal -- review only" % cat
     return False, "not RF"
+
+
+def needs_rf_review(title, category):
+    """True for 'RF category, but the title shows no radio' -- report, never act.
+
+    Separated from in_rf_scope precisely so a miscategorised listing can be
+    surfaced to a human without becoming an automatic end.
+    """
+    t = title or ""
+    cat = str(category or "")
+    if cat not in RF_CATEGORIES:
+        return False, "not an RF category"
+    if in_rf_scope(t, cat)[0]:
+        return False, "already actionable in scope"
+    if cat in NEVER_RF_CATEGORIES or RF_EXCLUDE.search(t):
+        return False, "excluded"
+    return True, "RF category %s, no title radio signal" % cat
 
 
 def _log(row):

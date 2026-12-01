@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Scope tests for the FCC guard after the 2026-12-01 comprehensive RF review."""
 import os, sys
+import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import ai_ebay_fcc_guard as G
 
@@ -13,10 +14,6 @@ def scope(title, cat=""):
 def test_souyie_gps_smart_watch_now_in_scope():
     t = 'SOUYIE GPS Smart Watch for Men, 1.43" AMOLED Display Rugged Fitness Tracker'
     assert scope(t, "111289") is True
-
-
-def test_smart_watch_category_alone_is_enough():
-    assert scope("Generic wearable, 1.4 inch display", "111289") is True
 
 
 # ---- the analogue/quartz carve-out must survive ------------------------------
@@ -123,3 +120,74 @@ def test_wired_bluetooth_headset_still_in_scope():
 def test_wired_in_ear_monitor_still_excluded():
     t = "Linsoul KZ ZS10 Pro, in Ear Monitor, HiFi Wired Earbuds"
     assert scope(t, "112529") is False
+
+
+# =============================================================================
+# Category alone must NEVER be actionable. The 2026-12-01 dry run proposed
+# ending 31 listings on category membership alone -- motor oil, gear oil, beach
+# towels, sunscreen, dog toys, a door handle -- because this store's eBay
+# categories are unreliable (Step 0-CAT2 exists to repair them). The guard ENDS
+# listings, so a destructive action requires title evidence of a radio.
+# =============================================================================
+MISCATEGORISED = [
+    ("Lucas Oil 10046 Heavy Duty 80W-90 Gear Oil - 1 gal", "88433"),
+    ("Valvoline Restore & Protect Full Synthetic 5W-20 Motor Oil", "180964"),
+    ("Urban Villa Set of 6 Turkish Beach Towel Oversized 36x72", "115949"),
+    ("RLB-HILON Metal Right Door Handle Repair Kits", "180964"),
+    ("Washable Markers Bulk, 16 Colors, 256 Count", "150044"),
+    ("Peachy Tinted Facial Sunscreen SPF 50", "123847"),
+    ("Sosation 10 Pcs Dog Chew Toys for Aggressive Chewers", "123847"),
+    ("Simple Modern Water Bottle with Straw & Handle | 24oz", "150044"),
+    ("Shower Head with Handheld Spray - Dual High Pressure", "88433"),
+    ("Bagstellar Teacher Tote Bag for Women, 15.6in Laptop", "123847"),
+]
+
+
+@pytest.mark.parametrize("title,cat", MISCATEGORISED)
+def test_miscategorised_non_radio_is_not_actionable(title, cat):
+    ok, why = G.in_rf_scope(title, cat)
+    assert ok is False
+    assert "review only" in why
+
+
+@pytest.mark.parametrize("title,cat", MISCATEGORISED)
+def test_miscategorised_non_radio_goes_to_review_instead(title, cat):
+    assert G.needs_rf_review(title, cat)[0] is True
+
+
+def test_category_alone_is_not_actionable_even_for_smart_watches():
+    """SCOPE CHANGE within 2026-12-01-FCC-SCOPE: an earlier revision of this fix
+    treated category membership as sufficient. It is not -- see above."""
+    ok, why = G.in_rf_scope("Generic wearable, 1.4 inch display", "111289")
+    assert ok is False
+    assert "review only" in why
+    assert G.needs_rf_review("Generic wearable, 1.4 inch display", "111289")[0] is True
+
+
+# ---- genuine radios that only category used to catch -------------------------
+def test_rc_drift_car_in_scope_by_title():
+    assert scope("VoleRusher RC 1/43 Scale Drift Car - 4WD Mini RC Car", "100058") is True
+
+
+def test_wireless_weather_station_in_scope_by_title():
+    assert scope("BOZYBO Weather Station Wireless Indoor Outdoor Thermometer", "115949") is True
+
+
+def test_wwvb_weather_station_in_scope_by_title():
+    assert scope("308-1417 Wireless Barometric Pressure Weather Station with WWVB", "103925") is True
+
+
+def test_review_tier_is_empty_for_non_rf_categories():
+    assert G.needs_rf_review("Dog Chew Toy", "11700")[0] is False
+
+
+# ---- plural gap exposed when category stopped being actionable ---------------
+@pytest.mark.parametrize("title", [
+    "Retevis RT22 Long Range Walkie Talkies for Adults",
+    "Pxton Walkie Talkies 6 Pack Long Range UHF Radios",
+    "Wireless Microphones, Professional Dual Karaoke",
+    "Genie Single Button Garage Door Opener Remotes (2 Pack)",
+    "QFQWZR Tracker Smart Tags - Bluetooth Key Finders",
+])
+def test_plural_rf_nouns_match(title):
+    assert scope(title, "") is True
