@@ -56,10 +56,40 @@ SPEC_NAME = "FCC ID"
 
 # ---------------------------------------------------------------- RF scope
 # eBay leaf categories where an FCC ID is required/expected for RF emitters.
+#
+# Category membership alone puts a listing in scope, so ONLY categories whose
+# every plausible occupant carries a radio belong here. Mixed categories --
+# headphones (wired and Bluetooth share a leaf), printers, thermometers, scales
+# -- are deliberately NOT listed: they are carried by RF_TITLE instead, so a
+# wired in-ear monitor in the same leaf as a Bluetooth headset stays out.
+# Reviewed comprehensively 2026-12-01 against every live listing in the store
+# after the SOUYIE GPS smart-watch hide (227641476742) showed walkie-talkies
+# were the only family covered.
 RF_CATEGORIES = {
     "119110",   # Consumer Electronics > Radio Communication > Walkie Talkies, Two-Way Radios
     "48725",    # Consumer Electronics > Radio Communication > Other
     "15052",    # Business & Industrial > Surveillance & Alarm > Two-Way Radios
+    # --- smart watches / wearables with radios (the 227641476742 gap) ---
+    "111289",   # Jewelry & Watches > Watches, Parts & Accessories > Smart Watches
+    "15277",    # Watches > Wristwatches (GPS/smart sport watches live here)
+    "1277",     # Kids' watches, incl. 4G/cellular phone watches
+    "126396",   # Fitness technology / activity trackers
+    # --- drones and their RC transmitters ---
+    "123847", "100058", "117032", "179697", "11742",
+    # --- WiFi digital picture frames ---
+    "150044", "103925", "115949",
+    # --- GPS trackers and navigation ---
+    "156955", "35", "149976",
+    # --- garage door / gate RF remotes (315-390 MHz transmitters) ---
+    "180964", "115699", "117027", "85899",
+    # --- wireless doorbell / security cameras ---
+    "88433",
+}
+# Categories that must NEVER qualify, whatever a title pattern says. Guards
+# against unit abbreviations reading as radio bands -- "5g Fiber" on a protein
+# shake matched \b5g\b during the 2026-12-01 review. Caught by test.
+NEVER_RF_CATEGORIES = {
+    "11776",    # Health & Beauty > Dietary Supplements / nutrition shakes
 }
 # Title patterns for RF emitters. Kept explicit -- "wireless" alone is far too broad
 # (a wireless charger is not an RF transmitter in eBay's sense).
@@ -67,11 +97,49 @@ RF_TITLE = re.compile(
     r"\b(walkie[\s-]?talkie|two[\s-]?way radio|ham radio|cb radio|frs|gmrs|uhf|vhf"
     r"|wireless microphone|karaoke microphone|lavalier|lapel mic|microphone system"
     r"|wireless transmitter|rf transmitter|rf receiver|wireless receiver"
-    r"|key fob|keyless entry remote|transponder|remote control transmitter"
-    r"|baby monitor|wireless doorbell|rf remote)\b", re.I)
-# Never in scope even if a pattern above fires: passive, non-emitting accessories.
+    r"|key ?fob|keyless entry remote|transponder|remote control transmitter"
+    r"|baby monitor|wireless doorbell|doorbell camera|rf remote"
+    # --- added 2026-12-01 (comprehensive RF review) ---
+    r"|smart ?watch|fitness tracker|activity tracker|smart band|fitness band"
+    r"|gps (?:watch|tracker|navigator|navigation|receiver|unit|speedometer)"
+    r"|kids? watch|children'?s? watch|phone watch"
+    r"|bluetooth|wi-?fi|cellular|lte|sim card"
+    r"|drone|quadcopter|fpv|rc transmitter|radio control"
+    r"|security camera|ip camera|trail camera|wireless camera"
+    r"|digital (?:picture|photo) frame"
+    r"|tws|wireless (?:earbud|headphone|headset|speaker)"
+    r"|wi-?fi router|wireless router|range extender|wi-?fi extender|repeater"
+    r"|access point|hotspot|mesh (?:wifi|network)"
+    r"|air ?tag|smart tag|bluetooth tracker|key finder"
+    r"|garage door (?:opener|remote)|wireless keypad|smart lock)\b", re.I)
+# Cellular generations only count next to a networking word, never as a unit.
+RF_CELLULAR = re.compile(r"\b[45]\s?g\b(?=[^.]{0,60}\b(?:lte|cellular|sim|network|watch"
+                         r"|tracker|hotspot|phone|wi-?fi)\b)", re.I)
+# Never in scope even if a pattern above fires: passive, non-emitting accessories,
+# and wired variants that share a leaf with their wireless siblings.
 RF_EXCLUDE = re.compile(r"\b(antenna|case|cover|pouch|holster|clip|lanyard|windscreen"
-                        r"|pop filter|stand|boom arm|cable|adapter plate|mount)\b", re.I)
+                        r"|pop filter|stand|boom arm|cable|adapter plate|mount"
+                        # --- added 2026-12-01 ---
+                        r"|wallet|card holder|sleeve|skin|bumper|strap|band only"
+                        r"|screen protector|charging dock|wall charger"
+                        r"|wood router|router tool|router bit|plunge router|woodworking"
+                        r"|outlet extender|extension cord|outlet splitter|power strip"
+                        r"|surge protector|lap counter)\b", re.I)
+# "Wired" excludes ONLY audio gear, where it means "no radio". It must not
+# exclude e.g. a "Wired Vehicle GPS Tracker", which is hard-wired to the car
+# battery but still a cellular/GPS transmitter. Caught by test.
+AUDIO_RE = re.compile(r"\b(earbud|earphone|headphone|headset|in[\s-]?ear monitor|iem"
+                      r"|speaker|microphone|mic)\b", re.I)
+WIRED_RE = re.compile(r"\bwired\b", re.I)
+RADIO_STRONG = re.compile(r"\b(bluetooth|wi-?fi|cellular|lte|gps|sim|tws|rf|zigbee|z-wave"
+                          r"|wireless)\b", re.I)
+# A watch is in scope only if it carries a radio. A plain analogue/quartz or
+# mechanical watch is NOT an RF device, per standing rule 2026-11-23-A.
+WATCH_RE = re.compile(r"\bwatch(es)?\b", re.I)
+WATCH_RADIO = re.compile(r"\b(smart ?watch|gps|bluetooth|wi-?fi|cellular|lte|sim"
+                         r"|fitness|activity|heart rate|notification|call)\b", re.I)
+WATCH_NO_RADIO = re.compile(r"\b(quartz|analog(?:ue)?|mechanical|automatic"
+                            r"|self[\s-]?winding)\b", re.I)
 
 # ------------------------------------------------------- FCC ID extraction
 FCC_RE = re.compile(
@@ -100,15 +168,40 @@ def find_fcc_id(page_html):
 
 
 def in_rf_scope(title, category):
-    """True only for RF emitters. Category or title may qualify; excludes win."""
+    """True only for RF emitters. Category or title may qualify; excludes win.
+
+    Order matters: the never-RF category list and the accessory/wired excludes
+    are checked BEFORE anything can qualify, and the watch carve-out is checked
+    before the generic title patterns, so a quartz watch cannot be dragged in
+    by a stray word.
+    """
     t = title or ""
+    cat = str(category or "")
+    if cat in NEVER_RF_CATEGORIES:
+        return False, "never-RF category %s" % cat
     if RF_EXCLUDE.search(t):
-        return False, "excluded accessory"
-    if str(category or "") in RF_CATEGORIES:
-        return True, "RF category %s" % category
+        return False, "excluded: %r" % RF_EXCLUDE.search(t).group(0)
+    # Wired AUDIO only: a wired in-ear monitor has no radio, but a wired-to-
+    # battery GPS tracker certainly does.
+    if WIRED_RE.search(t) and AUDIO_RE.search(t) and not RADIO_STRONG.search(t):
+        return False, "wired audio, no radio"
+    # Watches: a radio must be evidenced. Applies even in an RF category, so a
+    # plain quartz watch mis-filed under Smart Watches still stays out.
+    if WATCH_RE.search(t):
+        m = WATCH_RADIO.search(t)
+        if m:
+            return True, "watch with radio: %r" % m.group(0)
+        if WATCH_NO_RADIO.search(t):
+            return False, "analogue/quartz watch, no radio"
+        return False, "watch, no radio evidence"
+    if cat in RF_CATEGORIES:
+        return True, "RF category %s" % cat
     m = RF_TITLE.search(t)
     if m:
         return True, "title match %r" % m.group(0)
+    m = RF_CELLULAR.search(t)
+    if m:
+        return True, "cellular band near a network word: %r" % m.group(0)
     return False, "not RF"
 
 
