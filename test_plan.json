@@ -50,7 +50,7 @@
  ],
  "running_alongside": [
   "video rollout 500/day -- has its own 20% control group, so it is read separately",
-  "MIN_PRICE 35 (since 2026-11-18) -- read by orders per listing in the $35-50 band vs $100-150",
+  "MIN_PRICE 55 (from 2026-12-02; was 35 from 11-18). Why: the store is at 4,924 of the 5,000 PriceYak plan with $141,692 of eBay dollar room unused, so each slot should carry more value. 30 days to 12-02, orders per 1,000 listings by eBay price: $50-75 2.1 (2,852 listings, 6 orders), $75-100 4.0 (1,505, 6), $100-150 50.4 (139, 7), $150-225 23.5 (85, 2). Caveat: the $100+ listings are survivors of earlier culls. Read by orders per listing among listings created after 12-02 vs the $50-75 band.",
   "Black Friday markdown sale 2026-11-22 to 11-30: 7% off 212 listings with watchers or 3+ shopper views (eBay promotion 1217325262409; ids in data/black_friday_sale_candidates.csv) -- exclude these listings when reading the floor test",
   "Zik-sourced group (from 2026-11-22; 150 a day from 11-24): products a competitor sold in the last 30 days, tagged in data/zik_cohort.jsonl -- read with python zik_import.py --report, which splits it by slice (base $35-225, high $225-400 at ~60 scanned a day, bulk = competitor stores on Sundays), by competitor sales, and by whether we undercut the proven seller",
   "Zik trending niches run first in the Amazon scrape (from 2026-11-23, priority_terms.py): up to a third of the daily 300-search draw; the weighted-draw lever itself is untouched"
