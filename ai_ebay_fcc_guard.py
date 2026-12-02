@@ -74,6 +74,8 @@ RF_CATEGORIES = {
     "15277",    # Watches > Wristwatches (GPS/smart sport watches live here)
     "1277",     # Kids' watches, incl. 4G/cellular phone watches
     "126396",   # Fitness technology / activity trackers
+    "15274",    # Wearables / smart bracelets (3 hides landed here 2026-12-02;
+                #   all three were caught by title, not by this entry)
     # --- drones and their RC transmitters ---
     "123847", "100058", "117032", "179697", "11742",
     # --- WiFi digital picture frames ---
@@ -169,6 +171,24 @@ def find_fcc_id(page_html):
     for m in FCC_RE.finditer(txt):
         val = m.group(1).strip().rstrip(".,;)").replace(" ", "").upper()
         if BAD_FCC.match(val) or len(val) < 4 or not re.search(r"\d", val):
+            continue
+        # An FCC ID is a 3-5 character grantee code plus a product code of at
+        # most 14, so 17 characters is the hard ceiling. Anything longer is not
+        # an ID. Caught by test.
+        if len(val) > 17:
+            continue
+        # "FCC" must be a standalone token, not letters inside a larger blob.
+        # Amazon pages embed base64 offerListingIds such as
+        # "...Bkp%2BjfCC4tMTIrBxFYCelczRB2JjK9oEoq85..." whose "fCC" matched
+        # case-insensitively and yielded a 19-character non-ID that was written
+        # to a live listing on 2026-12-01. Caught by test.
+        before = txt[max(0, m.start() - 1):m.start()]
+        if before and (before.isalnum() or before in "%+/="):
+            continue
+        # Inside a long unbroken token there is no real label. Require some
+        # whitespace in the preceding window.
+        window = txt[max(0, m.start() - 28):m.start()]
+        if window and " " not in window:
             continue
         return val, txt[max(0, m.start() - 90):m.end() + 60].strip()
     if re.search(r"\bFCC\b", txt):

@@ -191,3 +191,60 @@ def test_review_tier_is_empty_for_non_rf_categories():
 ])
 def test_plural_rf_nouns_match(title):
     assert scope(title, "") is True
+
+
+# =============================================================================
+# FCC ID extraction guards. On 2026-12-01 the extractor pulled
+# "4TMTIRBXFYCELCZRB2J" out of an Amazon base64 offerListingId -- the literal
+# letters "fCC" inside the token matched case-insensitively -- and that
+# 19-character non-ID was written to a live eBay listing.
+# =============================================================================
+BASE64_BLOB = ('se,"showFractionalPartIfEmpty":true,"offerListingId":"%2BeukTmdf79Vehcj'
+               'PfdmLUDyZ3N2Bkp%2BjfCC4tMTIrBxFYCelczRB2JjK9oEoq85pP0fOEySLPkHGh1ADJzew1age95yX"')
+
+
+def test_base64_offer_listing_id_is_not_an_fcc_id():
+    val, why = G.find_fcc_id(BASE64_BLOB)
+    assert val is None, "extracted %r out of a base64 token" % val
+
+
+def test_fcc_id_longer_than_17_chars_rejected():
+    assert G.find_fcc_id("FCC ID: ABCDE12345678901234")[0] is None
+
+
+def test_fcc_letters_inside_a_word_rejected():
+    assert G.find_fcc_id("the offCC1234567 marker")[0] is None
+
+
+def test_genuine_labelled_fcc_id_still_found():
+    val, _why = G.find_fcc_id("Compliance info. FCC ID: 2BQXTP150N . Lifetime warranty")
+    assert val == "2BQXTP150N"
+
+
+def test_genuine_fcc_id_with_hyphen_still_found():
+    val, _why = G.find_fcc_id("Label reads FCC ID 2AB32-X9900 on the back")
+    assert val == "2AB32-X9900"
+
+
+def test_regulatory_boilerplate_is_not_an_id():
+    for t in ("Complies with FCC Part 15 rules",
+              "This device meets FCC Class B limits",
+              "FCC compliance statement included"):
+        assert G.find_fcc_id(t)[0] is None, t
+
+
+# ---- the three 2026-12-02 hides: caught by TITLE, not by category -----------
+@pytest.mark.parametrize("title,cat", [
+    ("SOUYIE Smart Bracelet for Men Women, 24/7 Health Activity Fitness Trackers", "15274"),
+    ("Smart Watch Fitness Trackers for Men Women, 24/7 Health Activity Monitor", "15274"),
+    ("Smart Bracelet for Women, 24/7 Wearable Health Activity Fitness Trackers", "15277"),
+])
+def test_dec2_wearable_hides_in_scope(title, cat):
+    assert scope(title, cat) is True
+
+
+def test_dec2_hides_would_be_caught_without_their_category():
+    # The point of title-first evidence: 15274 was not in RF_CATEGORIES when
+    # these three were hidden, and the guard still catches them.
+    t = "SOUYIE Smart Bracelet for Men Women, 24/7 Health Activity Fitness Trackers"
+    assert scope(t, "") is True
