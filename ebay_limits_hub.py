@@ -139,3 +139,69 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# --------------------------------------------------------------- insertions
+# The third constraint, and the one nothing in this pipeline tracked. The
+# Premium Store subscription covers 10,000 zero-insertion-fee fixed-price
+# listings per calendar month; past that eBay charges per insertion. The
+# quantity and dollar limits are visible to check_limits.py -- this one was
+# not, so sourcing volume has been set without reference to it.
+#
+#   Premium Store Subscription - 10,000 Fixed Price Listings
+#   Start:Dec 1, 2026 at 12:00am PST End:Jan 1, 2027 at 12:00am PST Used/Left:1,508
+#   Promotional offers, 1508 used, 8492 left.
+ALLOW_LINE = re.compile(r"Promotional offers,\s*([\d,]+)\s*used,\s*([\d,]+)\s*left", re.I)
+ALLOW_TITLE = re.compile(r"([A-Za-z]+(?:[ \t]+[A-Za-z]+)?[ \t]+Store Subscription)"
+                         r"\s*[-\u2013\u2014]\s*([\d,]+)\s*Fixed Price Listings", re.I)
+ALLOW_WINDOW = re.compile(r"Start:\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})[^E]*End:\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})", re.I)
+
+
+def parse_insertions(body_text, today=None):
+    """Zero-insertion-fee allowance: used, left, and the burn rate against it.
+
+    Raises if the block is absent or unparseable -- the same reasoning as
+    parse(): a silent zero would read as "no insertions used", the most
+    dangerous possible wrong answer here.
+    """
+    import datetime as _dt
+    t = body_text or ""
+    m = ALLOW_LINE.search(t)
+    if not m:
+        raise ValueError("no zero-insertion-fee allowance line on the page")
+    used, left = int(_num(m.group(1))), int(_num(m.group(2)))
+    total = used + left
+    title = ALLOW_TITLE.search(t)
+    # the window printed immediately before the allowance line is its own
+    win = None
+    for w in ALLOW_WINDOW.finditer(t[:m.start()]):
+        win = w
+    start = end = None
+    if win:
+        for fmt in ("%b %d, %Y",):
+            try:
+                start = _dt.datetime.strptime(win.group(1), fmt).date()
+                end = _dt.datetime.strptime(win.group(2), fmt).date()
+            except ValueError:
+                pass
+    today = today or _dt.date.today()
+    out = {"used": used, "left": left, "total": total,
+           "plan": (title.group(1).strip() if title else None),
+           "plan_allowance": (int(_num(title.group(2))) if title else None),
+           "start": start, "end": end}
+    if start and end and end > start:
+        days_elapsed = max((today - start).days + 1, 1)   # inclusive of today
+        days_total = (end - start).days
+        out["days_elapsed"] = days_elapsed
+        out["days_total"] = days_total
+        out["days_left"] = max(days_total - days_elapsed, 0)
+        out["burn_per_day"] = used / days_elapsed
+        out["sustainable_per_day"] = total / days_total
+        if out["burn_per_day"] > 0:
+            out["days_to_exhaust"] = left / out["burn_per_day"]
+            out["exhaust_date"] = today + _dt.timedelta(days=out["days_to_exhaust"])
+            out["projected_total"] = out["burn_per_day"] * days_total
+            out["projected_billable"] = max(out["projected_total"] - total, 0)
+        out["over_rate_pct"] = (100.0 * out["burn_per_day"] / out["sustainable_per_day"] - 100.0) \
+            if out["sustainable_per_day"] else None
+    return out
