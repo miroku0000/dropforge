@@ -193,8 +193,11 @@ def main(argv=None):
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    hub = HUB.read()
-    ins = HUB.parse_insertions(_body_cache(hub))
+    # One page fetch, both parses. The first cut of this called HUB.read() and
+    # then re-fetched the same page for the insertion block -- two full loads of
+    # /sh/ovw per run for data that arrives in one.
+    body = fetch_overview()
+    ins = HUB.parse_insertions(body)
     if not args.no_snapshot:
         snapshot(ins)
     p = plan(ins, load_history())
@@ -216,8 +219,8 @@ def main(argv=None):
     return 0
 
 
-def _body_cache(hub):
-    """read() already fetched the page; re-fetch its text for the insertion block."""
+def fetch_overview():
+    """Seller Hub Overview page text -- one fetch, reused for every parse."""
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         b = p.chromium.connect_over_cdp("http://127.0.0.1:19222")

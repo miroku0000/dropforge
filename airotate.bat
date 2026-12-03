@@ -19,6 +19,17 @@ if errorlevel 1 (
     echo [WARNING] Listing-count snapshot failed - mid-day growth check has no baseline
 )
 
+REM Throttle listing volume to the zero-insertion-fee allowance. Runs AFTER
+REM check_limits so the throttle is applied last -- insertion_guard only ever
+REM lowers volume, and check_limits (which knows the $ and quantity limits) is
+REM the only thing allowed to raise it. The config is re-loaded below because
+REM 'call listing_config.bat' above already captured the old values.
+python insertion_guard.py --apply
+if errorlevel 1 (
+    echo [WARNING] Insertion guard failed - listing volume NOT throttled this run
+)
+call listing_config.bat
+
 REM Step 0-ALERT: Are the alert channels actually alive? Every other step's
 REM warning, and every revenue-critical alert (send-offers, order funding,
 REM return deadlines), is delivered by notify.py. ntfy is a free tier that
