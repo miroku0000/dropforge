@@ -93,6 +93,43 @@ def py_listings():
     return [L for L in out if L.get("active")]
 
 
+SEEN_FILE = os.path.join(DATA_DIR, "policy_gate_seen.tsv")
+SEEN_KEEP_DAYS = 10
+
+
+def load_seen(path=None, today=None):
+    """Item ids inspected in the last SEEN_KEEP_DAYS days (older rows are dropped)."""
+    path = path or SEEN_FILE
+    today = today or datetime.date.today()
+    keep, ids = [], set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                parts = line.strip().split("\t")
+                if len(parts) != 2:
+                    continue
+                try:
+                    age = (today - datetime.date.fromisoformat(parts[1])).days
+                except ValueError:
+                    continue
+                if age <= SEEN_KEEP_DAYS:
+                    keep.append(line.strip())
+                    ids.add(parts[0])
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(keep) + ("\n" if keep else ""))
+    except OSError:
+        pass
+    return ids
+
+
+def mark_seen(iid, path=None, today=None):
+    try:
+        with open(path or SEEN_FILE, "a", encoding="utf-8") as f:
+            f.write("%s\t%s\n" % (iid, (today or datetime.date.today()).isoformat()))
+    except OSError as e:
+        log.warning("could not record inspected listing %s: %s", iid, e)
+
+
 def get_item(iid, token):
     body = ('<?xml version="1.0" encoding="utf-8"?>'
             '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
@@ -159,6 +196,17 @@ def main():
     listings = py_listings()
     cutoff = datetime.datetime.now().timestamp() - args.hours * 3600
     scope = listings if args.all else [L for L in listings if (L.get("created_time") or 0) >= cutoff]
+    # Newest first, and never the same listing twice. Before 2026-12-03 the scope was
+    # cut to --max in API order: with 400+ listings created a day the 36h window held
+    # more than 600, so some new listings were never inspected, while the ones that
+    # were got re-fetched on every run. Skipping inspected ids also lets this run
+    # several times a day (run_policy_midday.bat) for the cost of the new listings only.
+    seen = load_seen()
+    n_window = len(scope)
+    scope = sorted((L for L in scope if str(L.get("itemid") or "") not in seen),
+                   key=lambda L: -(L.get("created_time") or 0))
+    log.info("policy gate: %d in window, %d already inspected, %d to check (max %d)",
+             n_window, n_window - len(scope), len(scope), args.max)
     scope = scope[:args.max]
     log.info("policy gate: %d active, %d in scope (%s), mode=%s",
              len(listings), len(scope), "all" if args.all else "last %dh" % args.hours,
@@ -197,6 +245,7 @@ def main():
         if title is None:
             continue
         checked += 1
+        mark_seen(iid)
         raw = unescape_description(desc)
         sev, detail = classify(title, raw, specs)
         counts[sev] = counts.get(sev, 0) + 1

@@ -175,8 +175,9 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
     act = active_asins(token) if (use_active and token) else set()
     kept, seen = [], set()
     dropped = {"blacklisted": [], "known_reject": [], "duplicate": [], "dup_in_batch": [],
-               "pest_asin": [], "pest_title": [], "overpriced": [],
+               "pest_asin": [], "pest_title": [], "policy_title": [], "overpriced": [],
                "policy_quarantine": []}
+    gate_reasons = {}
     for a in asins:
         if not a:
             continue
@@ -193,6 +194,12 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
             dropped["policy_quarantine"].append(a)
         elif titles.get(a) and _is_pest_title(titles[a]):
             dropped["pest_title"].append(a)
+        elif titles.get(a) and _gate_why(titles[a]):
+            # Everything else the pre-submit title gate refuses: wide pesticide
+            # reading, radios, RF devices, banned product types (title_gate.py).
+            gate_reasons[a] = _gate_why(titles[a])
+            key = "pest_title" if gate_reasons[a].startswith("pest") else "policy_title"
+            dropped[key].append(a)
         elif u in rej:
             dropped["known_reject"].append(a)
         elif u in overpriced:
@@ -201,7 +208,31 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
             dropped["duplicate"].append(a)
         else:
             kept.append(a)
+    if gate_reasons:
+        _log_gate(gate_reasons, titles)
     return kept, dropped
+
+
+def _gate_why(title):
+    """title_gate.why, never breaking sourcing if the module cannot load."""
+    try:
+        import title_gate
+    except Exception as e:          # pragma: no cover
+        log.warning("title_gate unavailable (%s); policy title gate is OFF", e)
+        return None
+    return title_gate.why(title)
+
+
+def _log_gate(reasons, titles):
+    """Append what the title gate refused to data/title_gate_log.tsv (date, asin, reason, title)."""
+    try:
+        import datetime
+        with open(os.path.join(DATA_DIR, "title_gate_log.tsv"), "a", encoding="utf-8") as f:
+            day = datetime.date.today().isoformat()
+            for a, r in reasons.items():
+                f.write("%s\t%s\t%s\t%s\n" % (day, a, r, (titles.get(a) or "").replace("\t", " ")[:160]))
+    except OSError as e:
+        log.warning("could not write title gate log: %s", e)
 
 
 def _is_pest_title(title):

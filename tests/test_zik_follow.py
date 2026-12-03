@@ -63,8 +63,8 @@ def test_explorer_helpers():
     assert ex.sales_of(rows[0]) == 348
     assert ex.seller_counts(rows) == {"a": 2, "b": 1, "c": 1}
     import ai_zik_autopilot_scan as az
-    assert ex.pick_terms(rows, 10, None, az._restricted) == ["water preserver concentrate for 55 gallon drum storage",
-                                                            "unsold thing with many words here"]
+    # The water preserver is a hypochlorite water treatment: the wide pesticide tier drops it.
+    assert ex.pick_terms(rows, 10, None, az._restricted) == ["unsold thing with many words here"]
 
 
 def test_explorer_categories_rotate():

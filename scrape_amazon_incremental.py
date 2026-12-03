@@ -313,14 +313,19 @@ def log_asin_source(asins: list[str], url: str):
         pass
 
 
-def _prefilter_asins(asins: list[str]) -> list[str]:
+def _prefilter_asins(asins: list[str], titles: dict | None = None) -> list[str]:
     """Drop blacklisted / known-permanent-reject ASINs before they enter the
     upload queue -- saves scrape budget and wasted PriceYak list attempts. Uses
     the file-based lists only (no PriceYak token needed here); the submit-time
-    prefilter in batch_uploader still does the live active-listing dedup."""
+    prefilter in batch_uploader still does the live active-listing dedup.
+
+    `titles` ({asin: title} read off the page) switches on the pre-submit title
+    gate (title_gate.py): pesticides, radios, RF devices and banned product types
+    are dropped HERE, because eBay hides them within minutes of creation and every
+    later guard is too late. Until 2026-12-03 the titles were never passed."""
     try:
         from listing_prefilter import filter_asins
-        kept, dropped = filter_asins(asins, token=None)
+        kept, dropped = filter_asins(asins, token=None, titles=titles)
         n = sum(len(v) for v in dropped.values())
         if n:
             summary = ", ".join(f"{len(v)} {k}" for k, v in dropped.items() if v)
@@ -508,7 +513,7 @@ def main():
                         continue
 
                     # Skip ASINs PriceYak will predictably reject (blacklist / known permanent fail)
-                    if not _prefilter_asins([details["asin"]]):
+                    if not _prefilter_asins([details["asin"]], {details["asin"]: details.get("title") or ""}):
                         print(f"✗ Skipped (pre-filter): {details['asin']}")
                         continue
 
@@ -565,7 +570,11 @@ def main():
 
                 # Drop blacklisted / known-permanent-reject ASINs before enqueue.
                 if asins:
-                    asins = _prefilter_asins(asins)
+                    page_titles = extract_asin_titles_from_browse_page(html)
+                    untitled = sum(1 for a in asins if not page_titles.get(a))
+                    if untitled:
+                        print(f"  Title gate: {untitled}/{len(asins)} card(s) had no readable title (not checked)")
+                    asins = _prefilter_asins(asins, page_titles)
 
                 # eBay market gate, last: it spends eBay Browse quota, so only
                 # on candidates that survived the free filters above.

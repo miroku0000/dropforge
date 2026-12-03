@@ -108,9 +108,15 @@ def get_sold_asins(token):
             if not asin:
                 continue
             sold[asin] += 1
+            title = ((item.get("listing") or {}).get("title") or "").strip()
+            if title:
+                _TITLES[asin] = title          # for the pre-submit title gate
             if created > last.get(asin, 0):
                 last[asin] = created
     return {a: (c, last.get(a, 0)) for a, c in sold.items()}
+
+
+_TITLES = {}        # asin -> last listing title seen in the order history
 
 
 def priceyak_login():
@@ -126,7 +132,8 @@ def priceyak_login():
 def submit_to_priceyak(asins, token):
     """Submit ASINs to PriceYak for listing (pre-filtered to skip predictable rejects)."""
     from listing_prefilter import clean, NoopResp
-    asins = clean(asins, token=token, label="relist")
+    asins = clean(asins, token=token, label="relist",
+                  titles={a: _TITLES[a] for a in asins if a in _TITLES})
     if not asins:
         return NoopResp()
     resp = requests.post(

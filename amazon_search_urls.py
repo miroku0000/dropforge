@@ -72,6 +72,18 @@ def _is_radio(term):
     return is_radio_term(term)
 
 
+def _is_gated(term):
+    """True if the pre-submit title gate would refuse a product with this name
+    (title_gate.py): a search for "wireless earbuds" or "hand sanitizer" only
+    returns products the gate then drops, so the search is not worth keeping."""
+    try:
+        import title_gate
+    except Exception as e:          # pragma: no cover
+        sys.stderr.write("WARNING: title_gate unavailable (%s); term gate is OFF\n" % e)
+        return False
+    return title_gate.blocked(term)
+
+
 def _log_pest_rejections(terms):
     """Append rejected terms to data/pest_terms_rejected.log so a silently
     over-aggressive rule is visible instead of invisible."""
@@ -130,7 +142,7 @@ def add_search_terms(terms, min_price=None, prime=True, high_rating=True,
         term = (term or "").strip()
         if not term:
             continue
-        if not allow_pest and (_is_pest(term) or _is_radio(term)):
+        if not allow_pest and (_is_pest(term) or _is_radio(term) or _is_gated(term)):
             rejected.append(term)
             continue
         key = term.lower()

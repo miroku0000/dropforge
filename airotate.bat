@@ -75,6 +75,18 @@ if errorlevel 2 (
     echo [WARNING] Pest sweep had issues, continuing...
 )
 
+REM Step 0-TITLE: end + blacklist every LIVE listing the pre-submit title gate
+REM (title_gate.py) would refuse: pesticides in the widest reading, radios, banned
+REM product types. Titles come from PriceYak, so it costs no eBay quota and covers
+REM the whole store. The gate itself runs inside the scrape and the Zik imports;
+REM this is the net under it.
+echo/
+echo [STEP 0-TITLE] Title sweep (live listings the title gate refuses)...
+python ai_ebay_title_sweep.py --apply
+if errorlevel 1 (
+    echo [WARNING] Title sweep had issues, continuing...
+)
+
 REM Step 0-FCC: eBay requires an FCC ID item specific on RF emitters and removes
 REM listings that lack one under the Electronic equipment policy -- nine hides in
 REM four days (Retevis x6, pxton, ATPSTOGO, talomen), the last one gone 22 minutes
@@ -672,6 +684,21 @@ if errorlevel 2 (
     echo [WARNING] Policy gate was quota-truncated and inspected NOTHING - not an all-clear.
 ) else if errorlevel 1 (
     echo [WARNING] Policy gate had issues, continuing...
+)
+
+REM Step 6e: the same-cycle pass over what was just listed. eBay hides a bad listing
+REM within minutes, so waiting for tomorrow's Step 0 sweeps is too late. The scheduled
+REM task "Airotate Policy Midday" (run_policy_midday.bat) repeats these later in the
+REM day for listings PriceYak creates after this point.
+echo/
+echo [STEP 6e] Title sweep + FCC guard on newly-created listings...
+python ai_ebay_title_sweep.py --apply
+if errorlevel 1 (
+    echo [WARNING] Title sweep had issues, continuing...
+)
+python ai_ebay_fcc_guard.py
+if errorlevel 1 (
+    echo [WARNING] FCC guard had issues, continuing...
 )
 
 REM Step 7 (REMOVED 2026-10-19): it never did anything. The three

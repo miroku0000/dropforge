@@ -94,13 +94,13 @@ def title_overlap(a, b):
 
 
 def _restricted(title):
-    """Product types eBay has flagged us for: pesticides and radio transmitters."""
+    """Anything the pre-submit title gate refuses (title_gate.py): pesticides in the
+    widest reading, radios, RF devices, banned product types."""
     try:
-        from pest_filter import is_pest_title
-        from radio_filter import is_radio_title
+        import title_gate
     except Exception:
         return False
-    return bool(title) and (is_pest_title(title) or is_radio_title(title))
+    return bool(title) and title_gate.blocked(title)
 
 
 def keep(row):

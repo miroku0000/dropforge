@@ -237,3 +237,68 @@ def is_pest_type(type_value):
 def why(text):
     """Return the matching substring (for logging), or None if the text is clean."""
     return _match(text, PEST) or _match(text, PEST_TYPE)
+
+
+# --------------------------------------------------------------------------
+# WIDE TIER (Randy, 2026-12-03: "make sure we have nothing that could possibly
+# be interpreted as a pesticide").
+#
+# is_pest_title above answers "is this a pest-control product?" and is kept
+# precise. This tier answers the wider question eBay's classifier may ask:
+# anything that kills, repels or controls a living organism, including the
+# neighbouring regulated classes that share the vocabulary --
+#   * flea & tick treatments          (EPA-registered pesticides; 3 were live)
+#   * dewormers / antiparasitic drugs (animal drugs; also the no-drugs rule)
+#   * pond and lake water treatments  (same family as the pool-chemical hides)
+#   * sanitisers, disinfectants, antibacterial / antifungal products
+#   * ozone generators, UV-C sanitisers and sterilisers ("pesticide devices")
+#   * animal deterrents, bird spikes, bug screens / nets / bug lights
+#   * named disinfectant and flea-treatment brands
+# It has NO exemptions and is expected to over-block. On 2026-12-03 it matched
+# 70 of 5,322 live listings, all read by hand before they were ended. A title
+# that carries a WIDE word harmlessly (a "non-sanitising" claim, say) is simply
+# not listed; that is the accepted cost.
+# --------------------------------------------------------------------------
+WIDE = re.compile(r"(?:"
+    r"\bfleas?\b|\bticks?\b(?!\s*tock)|\blice\b|"
+    r"\bde-?worm\w*|\bwormers?\b|\bpraziquantel\b|\bpyrantel\b|\bfenbendazole\b|\bivermectin\b|"
+    r"\bnitrofurazone\b|\bchlorhexidine\b|\bmiconazole\b|\bmiconahex\b|\bpermethrin\b|"
+    r"\bpyrethr\w+|\bfipronil\b|\bimidacloprid\b|\bdeet\b|\bpicaridin\b|"
+    r"\b(pond|lake)s?\b[^.]{0,45}?\b(treatment|clarifier|bacteria|enzyme|muck|sludge|algae)\b|"
+    r"\b(treatment|clarifier|bacteria|enzyme|muck|sludge)\b[^.]{0,45}?\b(pond|lake)s?\b|"
+    r"\bmuck\s*(away|out|reducer|remover|removal)\b|\bbeneficial\s+bacteria\b|"
+    r"\bsanitiz\w*|\bsanitis\w*|\bsteriliz\w*|\bsterilis\w*|\bdisinfect\w*|"
+    r"\banti[\s-]?bacterial\b|\banti[\s-]?microbial\b|\banti[\s-]?fungal\b|\banti[\s-]?viral\b|"
+    r"\bgermicid\w*|\bbactericid\w*|\bvirucid\w*|\bbiocid\w*|"
+    r"\bkills?\b[^.]{0,20}?\b(germs?|bacteria|virus\w*|mold|mildew|fungus|odors?)\b|"
+    r"\buv[\s-]?c\b|\bozone\b|\bozonator\b|"
+    r"\bdeterrent\w*|\brepel\w*|\bbird\s*spikes?\b|\banti[\s-]?bird\b|\bscarecrow\b|"
+    r"\b(keeps?|keeping)\s+(bugs?|insects?|mosquito\w*|flies|pests?)\s+(out|away)\b|"
+    r"\b(bug|bugs|insect|insects|mosquito)\s*(net\w*|screen\w*|barrier\w*|covers?|lights?|remover)\b|"
+    r"\bnetting\b[^.]{0,20}?\b(bug|bugs|insect|insects)\b|"
+    r"\b(mold|mildew)\b[^.]{0,20}?\b(remov\w+|kill\w*|cleaner|spray|control|inhibit\w*|prevent\w*)\b|"
+    r"\b(algae|moss)\b[^.]{0,20}?\b(control|remov\w+|kill\w*|treatment|destroy\w*|clear)\b|"
+    r"\bweeds?\b[^.]{0,20}?\b(barrier|control|prevent\w*|block\w*|stop\w*)\b|"
+    r"\b(ozium|pine-?sol|lysol|clorox|microban|odoban|cedarcide|wondercide|seresto|frontline|"
+    r"advantix|petarmor|tevrapet|firstact|nexgard|bravecto|capstar|vectra\s*3d)\b|"
+    r"\bcoop\s*refresher\b|\bpoultry\s*dust\b|\bdiatomaceous\b|\bboric\s*acid\b|\bborax\b|\bneem\b|"
+    r"\bcitronella\b|\bmoth\s*balls?\b|\bnaphthalene\b|"
+    r"\bcedar\s*(blocks?|balls?|rings?|sachets?|hangers?\s*for\s*moths?)\b|"
+    r"\bhypochlor\w+|\bbleach\b|\bwater\s*purification\s*(tablets?|drops?)\b|\bwater\s*preserv\w+|"
+    r"\brooting\s*hormone\b|\bgrowth\s*regulator\b|\broot\s*killer\b|\bcopper\s*sulfate\b|"
+    r"\bstump\s*(killer|remover)\b|\bseptic\s*(tank\s*)?treatment\b|\btotal\s*release\b"
+    r")", re.I)
+
+
+def wide_why(title):
+    """The WIDE-tier phrase a title matches, or None. Checked AFTER is_pest_title."""
+    t = _norm(title)
+    if not t:
+        return None
+    m = WIDE.search(t)
+    return m.group(0) if m else None
+
+
+def is_pest_wide(title):
+    """True if a title is a pesticide under the precise rule OR the wide tier."""
+    return is_pest_title(title) or wide_why(title) is not None

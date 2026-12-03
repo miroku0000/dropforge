@@ -119,7 +119,13 @@ RF_TITLE = re.compile(
     r"|wi-?fi router|wireless router|range extender|wi-?fi extender|repeater"
     r"|access point|hotspot|mesh (?:wifi|network)"
     r"|air ?tag|smart tag|bluetooth tracker|key finder"
-    r"|garage door (?:opener|remote)|wireless keypad|smart lock)"
+    r"|garage door (?:opener|remote)|wireless keypad|smart lock"
+    # Remote dog-training collars are 400-900 MHz transmitters; 36 were live with
+    # no FCC ID on 2026-12-03 and no pattern above named them.
+    # A plain (martingale / prong) training collar has no radio, so "training
+    # collar" only counts next to "remote".
+    r"|shock collar|training collar[\w\s,'\"/()-]{0,60}remote|remote[\w\s,'\"/()-]{0,40}training collar"
+    r"|wireless (?:dog )?fence)"
     # Plurals. "Walkie Talkies" never matched the singular-only alternation --
     # a latent gap in the original guard that category coverage masked, found
     # 2026-12-01 when category stopped being actionable. Caught by test.
