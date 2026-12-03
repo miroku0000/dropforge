@@ -240,6 +240,35 @@ def google_sign_in(page, timeout_s=40):
     return False
 
 
+LOGIN_URL = "https://app.zikanalytics.com/login"
+
+
+def ensure_signed_in(page, timeout_s=40):
+    """True once the Autopilot page is usable, signing in through Google if not.
+
+    Why this exists rather than the old `if "/login" in page.url` guard: an
+    expired Zik session does NOT always land on /login. Asking for
+    /zik-pro?tab=autopilot bounced to **/dashboard**, so the guard never fired,
+    google_sign_in() was never called, and the run reported "Zik signed out"
+    every morning without ever trying to fix it -- 8 consecutive days of
+    skipped scans (2026-11-26 .. 2026-12-03).
+
+    The usable-page test is the control we actually need ("Start New Scan"),
+    not the URL. Caught by test.
+    """
+    if page.get_by_text("Start New Scan", exact=True).count():
+        return True
+    try:
+        page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(4000)
+        google_sign_in(page, timeout_s=timeout_s)
+        page.goto(AUTOPILOT_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(7000)
+    except Exception as e:
+        print("   Zik sign-in retry: %s" % str(e).splitlines()[0][:100])
+    return page.get_by_text("Start New Scan", exact=True).count() > 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Run a Zik Autopilot scan and save the products")
     ap.add_argument("--reuse", help="read an existing finished scan by name instead of starting one")
@@ -262,18 +291,18 @@ def main():
         try:
             page.goto(AUTOPILOT_URL, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(6000)
-            if "/login" in page.url and google_sign_in(page):
-                print("signed back in to Zik through Google")
-                page.goto(AUTOPILOT_URL, wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_timeout(6000)
-            if page.get_by_text("Start New Scan", exact=True).count() == 0:
-                print("ZIK NOT SIGNED IN (or page changed): %s" % page.url)
+            if not ensure_signed_in(page):
+                # Keep the landing URL in the message: it was the only clue that
+                # an expired session bounces to /dashboard, not /login.
+                print("ZIK UNUSABLE after Google sign-in attempt: %s" % page.url)
                 print("Open the automation browser and sign in to app.zikanalytics.com with Google.")
                 try:
                     from notify import send
-                    send("Zik signed out", "The automation browser is no longer signed in to Zik, so "
-                         "today's Zik scan was skipped. Open it and sign in to app.zikanalytics.com "
-                         "with Google.", priority="default", tags="warning")
+                    send("Zik sign-in failed",
+                         "Google sign-in was attempted and the Autopilot page is still unusable "
+                         "(landed on %s), so today's Zik scan was skipped. This is NOT a plain "
+                         "sign-out -- check whether the page changed." % page.url,
+                         priority="default", tags="warning")
                 except Exception:
                     pass
                 return 2
