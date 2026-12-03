@@ -55,6 +55,17 @@ TRAFFIC_MIN_WINDOW_DAYS = 28  # "zero clicks" only means something over a full m
 ZERO_CLICK_MIN_AGE_DAYS = 45  # listing must be this old (listed before the window opened)
 AGGRESSIVE_BELOW = 3000       # eBay $ headroom under which the cull bars drop (see should_cull)
 TARGET_HEADROOM = 8000        # ...and in that mode, end only enough to get back to this much room.
+# Rules A-C end unsold listings because they are EXPENSIVE ($150+ / $200+ / $300+).
+# That frees dollars, which only helps while dollars are the limit. Since late Nov 2026
+# the PriceYak plan (5,000 listings) binds instead and eBay dollar room sits idle, so a
+# pricey listing costs nothing to keep. Randy, 2026-12-03: pause A-C while there is
+# this much room. Rule D (zero page views, any price) is unaffected.
+PRICE_RULES_PAUSED_ABOVE = 20000
+
+
+def price_rules_paused(headroom):
+    """True when eBay $ headroom is known and plentiful, so rules A-C should not run."""
+    return headroom is not None and headroom > PRICE_RULES_PAUSED_ABOVE
                               # (2026-09-21 the first aggressive run freed $38k -- far more than
                               # pricing needs; the user wants listings kept, not space.)
 BULK_DELIST_URL = "https://www.priceyak.com/v0/account/{}/listings/bulk_delist".format(config.PY_ACCOUNT_ID)
@@ -231,11 +242,16 @@ def main():
 
     traffic = {} if args.no_zero_click else load_traffic()[0]
 
+    paused = price_rules_paused(headroom)
+    if paused:
+        log.info("rules A-C paused: eBay $ headroom $%.0f is above $%d, so pricey unsold "
+                 "listings are kept (only rule D runs)", headroom, PRICE_RULES_PAUSED_ABOVE)
+
     cull, zc, extra = [], [], []
     for it in items:
         price = (it.get("price") or 0) / 100.0
         title = (it.get("title") or "")[:55]
-        reason = should_cull(it, now, False)
+        reason = None if paused else should_cull(it, now, False)
         if reason:
             cull.append((str(it.get("itemid")), price, reason, title))
             continue
