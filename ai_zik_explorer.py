@@ -31,10 +31,27 @@ import ai_zik_autopilot_scan as az
 
 URL = "https://app.zikanalytics.com/product-explorer"
 OUT_DIR = az.OUT_DIR
-# eBay categories (the checkbox ids on the page) worth watching for a dropshipper.
-CATEGORIES = ["Home & Garden", "Business & Industrial", "Sporting Goods", "Pet Supplies", "Toys & Hobbies",
-              "Crafts", "eBay Motors", "Baby", "Musical Instruments & Gear", "Consumer Electronics",
-              "Computers/Tablets & Networking", "Cameras & Photos"]
+# eBay categories worth watching for a dropshipper.
+#
+# SELECT_CATEGORIES are the ones eBay's Store fee schedule calls "select
+# categories": on the Premium plan they draw a SEPARATE 50,000/month
+# zero-insertion-fee allowance instead of the 10,000 all-categories pool.
+# On 2026-12-03 the all-categories pool was running 56% over (503/day against a
+# sustainable 323) while the select pool sat at roughly 4% used, so a listing
+# placed here is effectively free and one placed elsewhere is heading for a
+# $0.10 insertion fee. Select listings also showed a higher sales rate per
+# listing in our own data -- directionally, on small numbers.
+#
+# Verbatim from ebay.com/help/selling/selling-fees/store-fees?id=4809.
+SELECT_CATEGORIES = ["Collectibles", "Crafts", "Books & Magazines", "Music", "Movies & TV",
+                     "Video Games & Consoles", "Stamps", "Toys & Hobbies"]
+# Everything else competes for the 10,000 pool. Kept, but no longer the default.
+OTHER_CATEGORIES = ["Home & Garden", "Business & Industrial", "Sporting Goods", "Pet Supplies",
+                    "eBay Motors", "Baby", "Musical Instruments & Gear", "Consumer Electronics",
+                    "Computers/Tablets & Networking", "Cameras & Photos"]
+# Rotation is weighted toward the free allowance: two select slots for every
+# other slot, so sourcing drifts into the categories that cost nothing to list.
+CATEGORIES = SELECT_CATEGORIES + OTHER_CATEGORIES
 
 MIN_SELLER_ROWS = 2
 # Fragrance is the classic counterfeit / brand-complaint category; never search for it.
@@ -52,10 +69,28 @@ ROWS_JS = r"""() => [...document.querySelectorAll('table tbody tr')].map(r => {
 TICK_JS = "(id) => { const e = document.getElementById(id); if (!e) return false; if (!e.checked) e.click(); return true; }"
 
 
-def todays_categories(n, day=None, categories=CATEGORIES):
+def todays_categories(n, day=None, select=None, other=None):
+    """n categories for today, weighted 2:1 toward the free-insertion ones.
+
+    Both lists still rotate so nothing is starved, but two of every three slots
+    go to a select category. Caught by test.
+    """
     day = day or datetime.date.today()
-    start = (day.toordinal() * n) % len(categories)
-    return [categories[(start + i) % len(categories)] for i in range(min(n, len(categories)))]
+    select = SELECT_CATEGORIES if select is None else select
+    other = OTHER_CATEGORIES if other is None else other
+    n_other = max(n // 3, 1) if other and n >= 3 else (0 if select else n)
+    n_select = max(n - n_other, 0)
+    out = []
+    # Stride by the slot count, not by n: striding by n left Music and
+    # Toys & Hobbies permanently unvisited (gcd(4, 8) == 4, so the walk only
+    # ever landed on even offsets). Caught by test.
+    if select and n_select:
+        s = (day.toordinal() * max(n_select, 1)) % len(select)
+        out += [select[(s + i) % len(select)] for i in range(min(n_select, len(select)))]
+    if other and n_other:
+        s = (day.toordinal() * max(n_other, 1)) % len(other)
+        out += [other[(s + i) % len(other)] for i in range(min(n_other, len(other)))]
+    return out
 
 
 def sales_of(row):
