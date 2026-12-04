@@ -64,6 +64,43 @@ CAR_SEAT_ACCESSORY = re.compile(r"\b(cover|covers|protector|organizer|cushion|mi
                                 r"|travel\s*bag|bag|cart|stroller\s*hook|canopy|insert|liner"
                                 r"|strap\s*covers?|head\s*support|kick\s*mat)\b", re.I)
 
+# Product safety: plug-in "energy saver" boxes (EU Safety Gate alert 26393).
+#
+# Brand-agnostic on purpose. FOUR Stopwatt ASINs were hidden across 2026-12-02/03
+# (B0H9YFJPFY, B0H856F24P, B0HCPK4JP6, B0HCPL7Z9H) and every one of them was
+# caught only by the literal brand name in BANNED -- the same device under a new
+# name walks straight through, and this category renames constantly. Two of the
+# four, brand-stripped, already slipped the old rules:
+#     "...Voltage Protector for Home Appliance, Electric Saver"   -> missed
+#     "8 Pack Smart Plug Device, Power Plug Pro for Household"    -> missed
+#
+# Requires BOTH a saving claim AND a plug/box form factor, within 60 characters
+# in either order. That is the line between the recalled device and legitimate
+# goods: "Energy Saving LED Bulbs", efficient appliances, plain surge protectors
+# and voltage protectors for refrigerators all carry one half and not the other.
+# "socket", "outlet", "adapter" are deliberately NOT form words -- they appear in
+# ordinary bulb and power-strip titles. Collateral-checked against every live
+# listing with "plug" in the title. Caught by test.
+_SAVE = (r"(?:electric(?:ity|al)?|power|energy|watt|kilowatt|kw)\s*sav(?:e|es|er|ers|ing|ings)"
+         r"|sav(?:e|es|er|ers|ing|ings)\s*(?:on\s+)?(?:electric(?:ity)?|power|energy|watts?)")
+_FORM = r"(?:plug|box|device|module|breaker)"
+POWER_SAVER = re.compile(
+    r"\bstop\s?watt\b|\bwatt\s*stopper\b"
+    r"|\b(?:" + _SAVE + r")\b[^.]{0,60}?\b" + _FORM + r"\b"
+    r"|\b" + _FORM + r"\b[^.]{0,60}?\b(?:" + _SAVE + r")\b"
+    r"|\breduce\s+(?:your\s+)?(?:electric(?:ity)?|power|energy)\s*(?:bill|consumption|usage)\b"
+    r"|\blower\s+(?:your\s+)?(?:electric(?:ity)?|energy|power)\s*bills?\b"
+    r"|\bpower\s*factor\s*(?:correct\w*|saver|device|box)\b"
+    # observed product name on a hidden listing with no saving claim in the title
+    r"|\bpower\s*plug\s*pro\b", re.I)
+# "Powersaves" on a Nintendo cheat cartridge means game SAVES, not watts:
+# "Action Replay Powersaves Cheat Device for 3ds Games" matched power+sav+device
+# and would have been blocked. Found in the cache sweep of 7,510 past titles.
+# Caught by test.
+POWER_SAVER_EXCLUDE = re.compile(
+    r"\b(?:cheat|3ds|nintendo|amiibo|cartridge|console|action\s*replay"
+    r"|playstation|xbox|wii|switch\s*games?|game\s*saves?|savegames?)\b", re.I)
+
 # RF devices the FCC guard's title rules do not name. Remote training collars are
 # 400-900 MHz transmitters; 36 were live with no FCC ID on 2026-12-03.
 RF_EXTRA = re.compile(r"\b(shock|bark|training|e)[\s-]?collars?\b[^.]{0,60}?\bremote\b|"
@@ -117,6 +154,9 @@ def why(title, rf=True):
     m = CAR_SEAT.search(t)
     if m and not CAR_SEAT_ACCESSORY.search(t):
         return "banned: child car seat"
+    m = POWER_SAVER.search(t)
+    if m and not POWER_SAVER_EXCLUDE.search(t):
+        return "banned: power-saver plug (%s)" % " ".join(m.group(0).lower().split())[:40]
     if rf:
         m = RF_EXTRA.search(t)
         if m:
