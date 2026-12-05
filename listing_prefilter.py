@@ -158,7 +158,7 @@ def active_asins(token, force=False):
     return _active_cache
 
 
-def filter_asins(asins, token=None, use_active=True, titles=None):
+def filter_asins(asins, token=None, use_active=True, titles=None, fcc=True):
     """Return (kept, dropped) where dropped = {reason: [asins]}. Order preserved.
 
     `titles` is an optional {asin: title} map. Neither production caller has
@@ -194,10 +194,10 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
             dropped["policy_quarantine"].append(a)
         elif titles.get(a) and _is_pest_title(titles[a]):
             dropped["pest_title"].append(a)
-        elif titles.get(a) and _gate_why(titles[a]):
+        elif titles.get(a) and _gate_decision(a, titles[a], fcc=fcc):
             # Everything else the pre-submit title gate refuses: wide pesticide
             # reading, radios, RF devices, banned product types (title_gate.py).
-            gate_reasons[a] = _gate_why(titles[a])
+            gate_reasons[a] = _gate_decision(a, titles[a], fcc=fcc)
             key = "pest_title" if gate_reasons[a].startswith("pest") else "policy_title"
             dropped[key].append(a)
         elif u in rej:
@@ -211,6 +211,42 @@ def filter_asins(asins, token=None, use_active=True, titles=None):
     if gate_reasons:
         _log_gate(gate_reasons, titles)
     return kept, dropped
+
+
+_fcc_cache = {}
+
+
+def _gate_decision(asin, title, fcc=True):
+    """Why this title must not be submitted, or None.
+
+    RF is the one class that gets a second question. title_gate refuses EVERY
+    RF-scope title because PriceYak creates the listing with no FCC ID and eBay
+    hides it within minutes. But a device whose Amazon page publishes an FCC ID
+    is perfectly listable -- the FCC guard puts the ID on the listing. So for
+    an RF refusal we check the source page (fcc_gate) and let it through when
+    an ID is actually published. Verified 2026-12-05: of 9 RF products eBay
+    hid, the old radio_filter caught 0 and this scope catches 9; the UNIKOO 4G
+    walkie-talkie (FCC ID 2BQXTP150N) is correctly allowed instead of blocked.
+
+    Result is cached per ASIN so a batch never fetches the same page twice.
+    """
+    why = _gate_why(title)
+    if not why or not why.startswith("rf:") or not fcc:
+        return why
+    if asin in _fcc_cache:
+        allow, reason = _fcc_cache[asin]
+    else:
+        try:
+            import fcc_gate
+            allow, reason = fcc_gate.check(asin, title)
+        except Exception as e:                  # never break sourcing
+            log.warning("fcc_gate unavailable (%s); keeping the RF block", str(e)[:90])
+            return why
+        _fcc_cache[asin] = (allow, reason)
+    if allow:
+        log.info("  %s: RF but source page publishes %s -- allowed", asin, reason)
+        return None
+    return "rf: %s" % reason
 
 
 def _gate_why(title):
