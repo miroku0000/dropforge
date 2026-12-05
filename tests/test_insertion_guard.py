@@ -130,3 +130,48 @@ def test_snapshot_appends_a_line(tmp_path):
     assert len(rows) == 2
     assert rows[0]["used"] == 1508
     assert rows[0]["period_start"] == "2026-12-01"
+
+
+# --- measured-zero burn (2026-12-05) ---------------------------------------
+# `if not b or not burn` treated a MEASURED 0.0/day as missing data, so the
+# guard reported "insufficient data" and left a manual MAX_URLS frozen.
+def _hub(used=1000, left=9000, total=10000, start="2026-12-01", end="2027-01-01"):
+    import datetime as _dt
+    return {"used": used, "left": left, "total": total,
+            "start": _dt.date.fromisoformat(start),
+            "end": _dt.date.fromisoformat(end),
+            "burn_per_day": None}
+
+
+def test_measured_zero_burn_is_ok_not_insufficient():
+    import datetime as _dt
+    import insertion_guard as G
+    hist = [{"date": "2026-12-03", "used": 1509, "period_start": "2026-12-01"},
+            {"date": "2026-12-04", "used": 1509, "period_start": "2026-12-01"}]
+    assert G.measured_burn(hist, "2026-12-01") == 0.0
+    p = G.plan(_hub(used=1509, left=8491), hist, today=_dt.date(2026, 12, 4),
+               cfg={"MAX_URLS": 300, "RELIST_MAX": 100})
+    assert p["burn_per_day"] == 0.0
+    assert p["burn_source"] == "measured"
+    assert p["action"] == "ok", p
+    assert p["MAX_URLS"] == 300
+
+
+def test_truly_missing_burn_still_insufficient():
+    import datetime as _dt
+    import insertion_guard as G
+    p = G.plan(_hub(), [], today=_dt.date(2026, 12, 4),
+               cfg={"MAX_URLS": 300, "RELIST_MAX": 100})
+    assert p["action"] == "insufficient data"
+
+
+def test_real_burn_still_throttles():
+    import datetime as _dt
+    import insertion_guard as G
+    hist = [{"date": "2026-12-04", "used": 1509, "period_start": "2026-12-01"},
+            {"date": "2026-12-05", "used": 2148, "period_start": "2026-12-01"}]
+    assert G.measured_burn(hist, "2026-12-01") == 639.0
+    p = G.plan(_hub(used=2148, left=7852), hist, today=_dt.date(2026, 12, 5),
+               cfg={"MAX_URLS": 300, "RELIST_MAX": 100})
+    assert p["action"] == "throttle", p
+    assert p["MAX_URLS"] < 300

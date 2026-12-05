@@ -127,8 +127,20 @@ def plan(hub, history=None, today=None, cfg=None):
         source = "period average"
     out = {"budget_per_day": b, "burn_per_day": burn, "burn_source": source,
            "left": hub["left"], "used": hub["used"]}
-    if not b or not burn:
+    # `not burn` also fired on a MEASURED 0.0/day -- a real, informative
+    # reading (the counter genuinely did not move) -- and reported "insufficient
+    # data", so the guard neither relaxed nor throttled and a manual MAX_URLS
+    # stayed frozen. Only a missing value is missing data.
+    if b is None or burn is None:
         out["action"] = "insufficient data"
+        return out
+    if burn <= 0:
+        # Nothing is being consumed: the allowance cannot be breached, so there
+        # is nothing to throttle. Leave volume to check_limits.
+        out["action"] = "ok"
+        out["MAX_URLS"] = cfg.get("MAX_URLS")
+        out["RELIST_MAX"] = cfg.get("RELIST_MAX")
+        out["ratio"] = None
         return out
     ratio = b / burn
     out["ratio"] = ratio

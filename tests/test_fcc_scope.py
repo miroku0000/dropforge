@@ -248,3 +248,35 @@ def test_dec2_hides_would_be_caught_without_their_category():
     # these three were hidden, and the guard still catches them.
     t = "SOUYIE Smart Bracelet for Men Women, 24/7 Health Activity Fitness Trackers"
     assert scope(t, "") is True
+
+
+# --- "smart tag" false positives (2026-12-05) ------------------------------
+# A bare "smart tag" token matched LEGO "SMART Play ... SMART Tags" sets --
+# printed/passive NFC tags that need no FCC ID. 3 of 19 production blocks on
+# 2026-12-02 were those sets.
+LEGO_SMART_TAGS = [
+    "LEGO Star Wars SMART Play Set with SMART Tags Collectible",
+    "LEGO Star Wars 75192 Millennium Falcon SMART Tags Display",
+    "LEGO SMART Play Building Set SMART Tags Bundle",
+]
+REAL_TRACKERS = [
+    "Apple AirTag 4 Pack Bluetooth Item Finder",
+    "Tile Mate Bluetooth Tracker 2024",
+    "Smart Tag Bluetooth Tracker Key Finder for Luggage",
+    "Samsung Galaxy SmartTag2 GPS Locator Tracker",
+    "Smart Tags 4 Pack Item Locator for Keys",
+]
+
+
+def test_lego_smart_tags_are_not_rf():
+    import ai_ebay_fcc_guard as G
+    for t in LEGO_SMART_TAGS:
+        ok, why = G.in_rf_scope(t, "")
+        assert ok is False, "%s -> %s" % (t, why)
+
+
+def test_real_trackers_still_in_rf_scope():
+    import ai_ebay_fcc_guard as G
+    for t in REAL_TRACKERS:
+        ok, why = G.in_rf_scope(t, "")
+        assert ok is True, "%s -> %s" % (t, why)

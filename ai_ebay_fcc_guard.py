@@ -118,7 +118,14 @@ RF_TITLE = re.compile(
     r"|tws|wireless (?:earbud|headphone|headset|speaker)"
     r"|wi-?fi router|wireless router|range extender|wi-?fi extender|repeater"
     r"|access point|hotspot|mesh (?:wifi|network)"
-    r"|air ?tag|smart tag|bluetooth tracker|key finder"
+    r"|air ?tag|bluetooth tracker|key finder"
+    # "smart tag" on its own is NOT evidence of a transmitter. LEGO sells
+    # "SMART Play ... SMART Tags" sets whose tags are printed/passive NFC and
+    # need no FCC ID -- 3 of the 19 production blocks on 2026-12-02 were those
+    # sets. Require a tracking word within 40 chars either side. Real trackers
+    # still match here, and also via "air ?tag"/"bluetooth tracker" anyway.
+    r"|smart ?tags?\d*(?=[^.]{0,40}\b(?:track\w*|locat\w*|find\w*|gps|bluetooth)\b)"
+    r"|\b(?:track\w*|locat\w*|find\w*|gps|bluetooth)\b(?=[^.]{0,40}smart ?tags?\d*)"
     r"|garage door (?:opener|remote)|wireless keypad|smart lock"
     # Remote dog-training collars are 400-900 MHz transmitters; 36 were live with
     # no FCC ID on 2026-12-03 and no pattern above named them.
