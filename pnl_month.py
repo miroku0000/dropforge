@@ -42,6 +42,33 @@ _FOR = re.compile(r"\bfor\s+\$?\s*([0-9]+(?:\.[0-9]{1,2})?)")
 _ANY = re.compile(r"\$\s*([0-9]+(?:\.[0-9]{1,2})?)")
 
 
+# --- refund detection from the order comment -------------------------------
+# The comment conventions are STATUS notes, so the refund word sits at the
+# FRONT: "refunded", "emailed refund 6/14/2026", "asked about refund
+# 12.2.2025", "Fdr 12/2 | REFUNDED 12/4/2026: full refund $125.69 ...".
+#
+# This used to be a bare `"refund" in note` test, which also fired on any
+# passing mention deep inside a long freeform note -- e.g. a manual-fulfilment
+# note that happens to explain a refund decision. That silently forces the
+# order's COGS to $0.00 and understates the month's cost with NO warning, so
+# the failure is invisible. Anchor to the status position instead, while still
+# honouring an explicit refund statement wherever it appears.
+NOTE_STATUS_WINDOW = 40
+_REFUND_TOKEN = re.compile(r"\brefund(?:ed|s)?\b", re.I)
+_REFUND_EXPLICIT = re.compile(r"\b(?:full|partial)\s+refund\b|\brefunded\b\s*[:\d]", re.I)
+
+
+def note_says_refunded(note):
+    """True when the comment states a refund, not merely mentions one."""
+    n = (note or "").strip()
+    if not n:
+        return False
+    if _REFUND_EXPLICIT.search(n):
+        return True
+    m = _REFUND_TOKEN.search(n)
+    return bool(m) and m.start() <= NOTE_STATUS_WINDOW
+
+
 def parse_note_cost(note):
     """Best-effort cost from a freeform comment, or None."""
     for rx in (_EQ, _FOR):
@@ -99,8 +126,7 @@ def _is_refunded(o):
     rs = (o.get("destination_blob") or {}).get("returnStatus") or ""
     if "WithRefund" in rs:                      # ReturnRequestClosedWithRefund
         return True
-    note = ((o.get("frontend_details") or {}).get("orderNotes") or "").lower()
-    if "refund" in note:
+    if note_says_refunded((o.get("frontend_details") or {}).get("orderNotes")):
         return True
     ret = (o.get("summary_state") or {}).get("return") or {}
     return "refund" in (str(ret.get("code") or "") + str(ret.get("state") or "")).lower()

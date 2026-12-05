@@ -50,6 +50,7 @@ Usage:
     python ai_priceyak_order_monitor.py --scan 500 --untracked-hours 24
 """
 
+import re
 import time
 import argparse
 import logging
@@ -152,12 +153,34 @@ def _handled(o):
             or o.get("state") == "fulfilled_externally")
 
 
+# Comment conventions are STATUS notes, so the cancel word sits at the FRONT:
+# "cancelled", "Cancelled out of stock", "buyer cancelled", "cancelled because
+# canada", "requested cancellation". A bare `"cancel" in note` test also fired
+# on any passing mention deep inside a long freeform note -- e.g. a manual
+# fulfilment note recording that a DUPLICATE Amazon order was cancelled, which
+# would make this (live) order look cancelled and silently drop it from
+# stuck-order alerting. Anchor to the status position instead.
+NOTE_STATUS_WINDOW = 40
+_CANCEL_TOKEN = re.compile(r"\bcancell?ed\b|\bcanclled\b|\bcancell?ation\b", re.I)
+# "lock" also matched "unlocked"/"locker"; require the actual word.
+_LOCK_TOKEN = re.compile(r"\block(?:ed)?\b", re.I)
+
+
+def note_says_cancelled(note):
+    """True when the comment states a cancellation, not merely mentions one."""
+    n = (note or "").strip()
+    if not n:
+        return False
+    m = _CANCEL_TOKEN.search(n)
+    return bool(m) and m.start() <= NOTE_STATUS_WINDOW
+
+
 def _is_cancelled(o):
-    return bool(o.get("cancelled")) or "cancel" in _notes(o).lower()
+    return bool(o.get("cancelled")) or note_says_cancelled(_notes(o))
 
 
 def _is_locked(o):
-    return "lock" in _notes(o).lower()
+    return bool(_LOCK_TOKEN.search(_notes(o)))
 
 
 def _never_placed(o):
