@@ -141,6 +141,81 @@ def _clear_filters(page):
 GROUP_LABEL = {"ON_HOLD_FIXABLE": "revisable", "ON_HOLD_NON_FIXABLE": "not allowed", "ENDED": "ended"}
 
 
+def _sign_in(page, tries=6):
+    """Get past resolution.ebay.com's OWN sign-in without a human.
+
+    This host does not share the Seller Hub session: it bounces to
+    signin.ebay.com even when /sh/ovw is logged in, which is why the scraper
+    sat at a password prompt and read 0 rows for weeks. Fill the form from
+    credentials.txt, then dismiss the "Trust this browser?" interstitial with
+    "Skip for now" -- Confirm would add a trusted device to the account, which
+    is not ours to change.
+    """
+    import playwright_browser as PB
+    for attempt in range(tries):
+        url = page.url
+        if "resolution.ebay.com" in url and "signin" not in url:
+            return True
+        if "signin" in url or _needs_signin(page):
+            log.info("IRC sign-in wall (attempt %d) -- auto_login", attempt + 1)
+            PB.auto_login(page)
+            time.sleep(9)
+            continue
+        if "device-trust" in url:
+            clicked = False
+            for el in page.query_selector_all("button, a, input[type=submit]"):
+                label = (el.inner_text() or el.get_attribute("value") or "").strip().lower()
+                if "skip for now" in label:
+                    el.click()
+                    clicked = True
+                    break
+            log.info("IRC device-trust prompt -- 'Skip for now' clicked=%s", clicked)
+            time.sleep(9)
+            if not clicked:
+                page.goto(IRC_URL, wait_until="load", timeout=60000)
+                time.sleep(6)
+            continue
+        page.goto(IRC_URL, wait_until="load", timeout=60000)
+        time.sleep(6)
+    ok = "resolution.ebay.com" in page.url and "signin" not in page.url
+    if not ok:
+        log.error("IRC sign-in did not complete; landed on %s", page.url[:120])
+    return ok
+
+
+# Row text looks like:
+#   "LISTING ENDED Listing ended due to <policy> <title> Total value: $<n>"
+# The reason ends at "policy" OR at "intellectual property rights" (which has
+# no trailing "policy"), so a single ".+?policy" capture swallows the next
+# row's title.
+_IRC_ROW = re.compile(
+    r"(Listing ended due to .*?(?:policy|intellectual property rights))\s+(.*)$", re.S)
+
+
+def rows_from_page_text(page):
+    """Fallback when the listing-issues data call is not captured.
+
+    Reads the rendered text rather than the DOM: eBay removed the
+    button[id^="product-"] rows and exposes no item id in the markup, but the
+    visible text is stable and carries policy + title + value.
+    """
+    for _ in range(14):                     # force the virtualised list to render
+        page.mouse.wheel(0, 4000)
+        time.sleep(0.6)
+    body = " ".join((page.inner_text("body") or "").split())
+    out = []
+    for chunk in body.split("LISTING ENDED")[1:]:
+        mv = re.search(r"Total value:\s*\$([\d,.]+)", chunk)
+        if not mv:
+            continue
+        m = _IRC_ROW.match(chunk[:mv.start()].strip())
+        reason, title = (m.group(1).strip(), m.group(2).strip()) if m else \
+                        ("(unparsed)", chunk[:mv.start()].strip())
+        out.append({"itemid": None, "title": title[:150], "policy": reason,
+                    "value": float(mv.group(1).replace(",", ""))})
+    return out
+
+
 def rows_from_issues_json(data):
     """[{itemid, title, policy, group}] from the RegulatoryCenterQuery listingIssues reply."""
     rows, seen = [], set()
@@ -186,7 +261,7 @@ def scrape_irc():
             # Hub). Detect it by URL *and* page content (eBay's password step can
             # stay on a URL the URL-only check missed).
             if _needs_signin(page):
-                _wait_for_signin(page)
+                _sign_in(page)
                 page.goto(IRC_URL, wait_until="load", timeout=60000)
                 time.sleep(5)
 
@@ -203,6 +278,10 @@ def scrape_irc():
                 log.info(f"Read {len(rows)} flagged listing(s) from the page's listing-issues data.")
                 return rows
             log.warning("Listing-issues data call not seen; falling back to the rendered rows.")
+            text_rows = rows_from_page_text(page)
+            if text_rows:
+                log.info("Read %d flagged listing(s) from the rendered page text.", len(text_rows))
+                return text_rows
 
             # Wait for the listing rows to render.
             try:
