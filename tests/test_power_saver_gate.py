@@ -95,3 +95,38 @@ def test_form_factor_alone_is_not_enough():
     """A plug with no saving claim must not block on this rule."""
     r = T.why("6 Outlet Wall Plug Adapter Tap White")
     assert not (r and "power-saver" in r)
+
+
+# --- gaps found by the Issue Resolution Center triage (2026-12-05) ----------
+# 117 ended listings in the IRC; today's gate blocked 68. Two single-case gaps
+# were closed here. Real titles from the IRC.
+IRC_GAPS = [
+    "Range Technology RA007 DFM Module Compatible with GM Refresh V8 Trucks and SUV",
+    "Magnetic Flashing Strobe Lights/w Controller, R/B 2-Pcs 2pin",
+]
+IRC_GAP_VARIANTS = [
+    "AFM DFM Disabler Device for Chevy Silverado 5.3L",
+    "Police Strobe Light Bar Red Blue Emergency",
+]
+# Must stay listable -- these share words with the rules above.
+IRC_COLLATERAL = [
+    "Range Kleen Burner Drip Pans 4 Pack Chrome",
+    "Range Rover Sport Floor Mats All Weather Black",
+    "LED Light Bar 52 inch Off Road Driving Lamp White",
+    "Blue and Red Christmas String Lights 100 Count",
+    "Strobe Light Party Disco DJ Stage Lighting White",
+    "Rain Guards for Chevy Silverado in-Channel Extra Durable",
+    "Dr. Teals Epsom Salt Lavender 3 lb",
+]
+
+
+def test_irc_emissions_and_police_gaps_now_blocked():
+    import title_gate
+    for t in IRC_GAPS + IRC_GAP_VARIANTS:
+        assert title_gate.why(t), t
+
+
+def test_irc_rules_do_not_catch_ordinary_goods():
+    import title_gate
+    for t in IRC_COLLATERAL:
+        assert title_gate.why(t) is None, "%s -> %s" % (t, title_gate.why(t))

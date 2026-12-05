@@ -53,7 +53,17 @@ BANNED = re.compile(r"(?:"
     r"\bbrass\s*knuckles?\b|"
     # Emissions-control defeat devices (1 hide)
     r"\b(egr|dpf|def|cat|catalytic\s*converter)\s*delete\b|\bo2\s*sensor\s*spacer\b|"
-    r"\bdefeat\s*device\b"
+    r"\bdefeat\s*device\b|"
+    # Cylinder-deactivation disablers. The IRC hide (2026-12-05) was "Range
+    # Technology RA007 DFM Module ... GM V8" -- an AFM/DFM disabler. It carries
+    # none of the words above, so the rule missed it entirely.
+    r"\b(?:afm|dfm|mds)\s*(?:disabler?|delete|eliminat\w*|module|device)\b|"
+    r"\brange\s*technology\b|"
+    # Police-related items: red/blue strobes read as police impersonation
+    # (1 IRC hide, "Magnetic Flashing Strobe Lights/w Controller, R/B").
+    r"\b(?:police|law\s*enforcement)\s*(?:strobe|light\s*bar|lightbar|siren)\b|"
+    r"\b(?:r/b|red[\s/&+-]*blue|blue[\s/&+-]*red)\b[^.]{0,30}?\b(?:strobe|light\s*bar|lightbar|visor\s*light|dash\s*light|grille\s*light)\b|"
+    r"\b(?:strobe|light\s*bar|lightbar|visor\s*light|grille\s*light)\b[^.]{0,30}?\b(?:r/b|red[\s/&+-]*blue|blue[\s/&+-]*red)\b"
     r")", re.I)
 
 # Product safety: child car seats and boosters (Maxi-Cosi, Cosco hides). The
