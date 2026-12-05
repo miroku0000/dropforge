@@ -341,11 +341,19 @@ def main():
     # this version shipped without it and the first dry-run proved why it matters.)
     log.info("policy gate: %d of %d checked%s | %s", checked, len(scope),
              "  (QUOTA-TRUNCATED -- NOT an all-clear)" if quota_hit else "", counts)
-    log.info("  stripped+revised : %d", len(stripped))
-    log.info("  quarantined ASINs: %d", len(quarantined))
-    log.info("  already hidden   : %d  %s", len(hidden_found), hidden_found[:5])
-    log.info("  external refs stripped   : %d", len(extref_stripped))
-    log.info("  external refs quarantined: %d", len(extref_quarantined))
+    # Two DIFFERENT counters, and the names used to be close enough to be read
+    # as one: "stripped+revised" counts policy-TEXT strips (contact info, off-eBay
+    # phrasing) while "external refs stripped" counts off-eBay RESOURCE strips
+    # (Google Fonts links, beacons). A run that revised 529 Google Fonts links
+    # still shows 0 for the first, which was misread as "the counter is broken".
+    # Spell out what each one counts.
+    log.info("  policy-TEXT strips revised   : %d", len(stripped))
+    log.info("  quarantined ASINs            : %d", len(quarantined))
+    log.info("  already hidden               : %d  %s", len(hidden_found), hidden_found[:5])
+    log.info("  external-RESOURCE refs stripped (e.g. Google Fonts): %d", len(extref_stripped))
+    log.info("  external-RESOURCE refs quarantined                 : %d", len(extref_quarantined))
+    log.info("  TOTAL listings revised by this run                 : %d",
+             len(stripped) + len(extref_stripped))
     log.info("  beacon/infra residual logged (NOT quarantined): %d", len(beacon_only))
     if errors:
         log.warning("  per-listing errors skipped: %d", errors)
