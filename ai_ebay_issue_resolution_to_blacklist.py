@@ -438,9 +438,19 @@ def main():
         resolved.append(r)
         log.info(f"  {r['itemid']} -> {asin or 'NOT FOUND':<12} | {r.get('policy','')[:28]:<28} | {r['title'][:45]}")
 
-    item_ids = [r["itemid"] for r in resolved]
-    asins = [r["asin"] for r in resolved if r["asin"]]
-    missing = [r["itemid"] for r in resolved if not r["asin"]]
+    # rows_from_page_text() cannot see an item id -- eBay removed it from the
+    # markup -- so it yields itemid=None. Those rows still carry a title and a
+    # policy and are worth reporting, but they must never reach kill.txt: a
+    # None here crashed the writer on 2026-12-06 ("NoneType + str") and aborted
+    # the whole run, which is also why the JSON data-call path must stay first.
+    no_id = [r for r in resolved if not r.get("itemid")]
+    if no_id:
+        log.warning("%d IRC row(s) have no item id (page-text fallback); "
+                    "they are reported but cannot be killed by id", len(no_id))
+    item_ids = [r["itemid"] for r in resolved if r.get("itemid")]
+    asins = [r["asin"] for r in resolved if r.get("asin")]
+    missing = [r.get("itemid") or ("(no id) " + (r.get("title") or "")[:60])
+               for r in resolved if not r.get("asin")]
 
     # --- write kill.txt (one item id per line; trailing newline so the existing
     #     priceyakbulkdelete.py txt_to_lst pop() drops an empty line, not an id) ---
