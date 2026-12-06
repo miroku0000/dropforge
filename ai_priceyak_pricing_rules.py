@@ -203,14 +203,13 @@ def ask_model(client, payload):
         "margin_pct is in percentage points (e.g. 12.5). Order tiers by ascending sales_count. "
         "Margin must not decrease as sales_count increases."
     )
-    r = client.chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "system", "content": system},
-                  {"role": "user", "content": json.dumps(payload, indent=1)}],
-        response_format={"type": "json_object"},
-        temperature=0.2,
-    )
-    return json.loads(r.choices[0].message.content)
+    # Subscription-first backend chain (claude -> ollama). `client` is kept in
+    # the signature so callers are unchanged, but is no longer used: the
+    # metered OpenAI API ran to zero credits on 2026-12-06 and 429'd silently.
+    import llm_backend
+    data, _backend = llm_backend.complete_json(
+        system, json.dumps(payload, indent=1), what="pricing rules")
+    return data
 
 
 # ------------------------------------------------------------------- guard
@@ -481,9 +480,7 @@ def main():
         "recent_changes": state["changes"][-5:],
     }
 
-    from openai import OpenAI
-    client = OpenAI(api_key=config.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY"))
-    proposal = ask_model(client, payload)
+    proposal = ask_model(None, payload)
     log.info("model proposes: %s", json.dumps(proposal))
 
     losing, net_pct, n_sales = below_guard_floor(token, ad_rate)

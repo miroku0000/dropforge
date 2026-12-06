@@ -175,20 +175,15 @@ def llm_confirm(rows):
     """rows: list of dicts with item_id/title/current/proposed/votes/total/breakdown.
     Returns {item_id: (ok, reason)}; on any failure returns {} (caller treats as unconfirmed)."""
     out = {}
-    try:
-        from openai import OpenAI
-        client = OpenAI(api_key=config.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY"))
-    except Exception as e:
-        log.warning("OpenAI unavailable (%s); no moves will be confirmed", e)
-        return out
+    # Subscription-first backend chain (claude -> ollama). The metered OpenAI
+    # API ran its balance to zero on 2026-12-06 and every call 429'd silently.
+    import llm_backend
     for i in range(0, len(rows), LLM_CHUNK):
         chunk = rows[i:i + LLM_CHUNK]
         try:
-            resp = client.chat.completions.create(
-                model=MODEL, temperature=0.0, response_format={"type": "json_object"},
-                messages=[{"role": "system", "content": LLM_POLICY},
-                          {"role": "user", "content": json.dumps({"rows": chunk})}])
-            for d in (json.loads(resp.choices[0].message.content or "{}").get("decisions") or []):
+            data, _backend = llm_backend.complete_json(
+                LLM_POLICY, json.dumps({"rows": chunk}), what="category check")
+            for d in (data.get("decisions") or []):
                 out[str(d.get("item_id"))] = (bool(d.get("ok")), (d.get("reason") or "")[:80])
         except Exception as e:
             log.warning("model check failed for a chunk: %s", e)
@@ -289,19 +284,17 @@ def llm_specifics(title, names, description=""):
     the listing description when available). Returns {name: value} for the values
     it is confident about only."""
     try:
-        from openai import OpenAI
-        client = OpenAI(api_key=config.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY"))
-        resp = client.chat.completions.create(
-            model=MODEL, temperature=0.0, response_format={"type": "json_object"},
-            messages=[{"role": "system", "content":
+        import llm_backend
+        data, _backend = llm_backend.complete_json(
                        "Extract eBay item-specific values from a product title and description. For each requested name "
                        "give the value exactly as a seller would enter it (e.g. Volume '32 fl oz', Material 'Microfiber', "
                        "Item Length '12 in', Color 'Black', Handedness 'Right-Handed', Playable Media Format 'DVD', "
                        "Size '70 x 38 in', Golf Club Type 'Complete Set'). If neither the title nor the description states it "
                        "and it cannot be inferred with confidence, use null -- never guess. "
-                       'Return STRICT JSON: {"values":{"<name>":"<value>|null"}}'},
-                      {"role": "user", "content": json.dumps({"title": title, "description": description[:2500], "names": names})}])
-        vals = json.loads(resp.choices[0].message.content or "{}").get("values") or {}
+                       'Return STRICT JSON: {"values":{"<name>":"<value>|null"}}',
+            json.dumps({"title": title, "description": description[:2500], "names": names}),
+            what="specifics extraction")
+        vals = data.get("values") or {}
         return {n: str(v).strip() for n, v in vals.items() if v and n in names}
     except Exception as e:
         log.warning("specifics extraction failed: %s", e)

@@ -720,9 +720,17 @@ REM not. Even with valid syntax it was meaningless: `python -c` is a separate
 REM process, so monkey-patching there cannot affect any later step. The patches
 REM that matter are applied in-process by test_ebay_utils.py in Step 8.
 
-REM Step 8: Test and optimize listings with OpenAI using batch mode
+REM Step 8: rate + improve listing titles/descriptions.
+REM Backend chain is subscription-first (claude -p) then Ollama -- see
+REM llm_backend.py. The metered OpenAI API is OFF by default since
+REM 2026-12-06, when its balance hit zero and 814 calls 429'd in one run
+REM with no alert at all. Preflight first so a dead backend is LOUD.
 echo/
-echo [STEP 8] Optimizing listings with OpenAI (min ratings: 8)...
+echo [STEP 8] Optimizing listings (subscription-first LLM, min ratings: 8)...
+python llm_preflight.py
+if errorlevel 1 (
+    echo [ERROR] AI BACKENDS DOWN - Step 8 will not improve anything this run.
+)
 rem python test_ebay_utils.py --min-description-rating 1 --min-title-rating 1
 rem echo "test_ebay_utils Round 1 is complete"
 python test_ebay_utils.py --min-description-rating 8 --min-title-rating 8

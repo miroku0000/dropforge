@@ -3260,15 +3260,9 @@ Product Description:
     Generated Title:
     """
     try:
-        response = ollama.chat(
-            model=model_name,  # Use the configurable model
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
-        )
+        import llm_backend
+        _text, _backend = llm_backend.complete(prompt, what="ebay_utils")
+        response = {"message": {"content": _text}}
         suggested_title = response["message"]["content"].strip()
         duration = time.time() - start
         print(f"[TIMING] get_llm_title took {duration:.2f} seconds (not cached)")
@@ -3295,8 +3289,10 @@ def rate_title_with_llm(title: str, description: str, model_preset: str = None) 
     # Check if we should use OpenAI (default) or Ollama
     use_ollama = os.getenv('USE_OLLAMA', 'false').lower() == 'true'
     
-    if not use_ollama:
-        # Use OpenAI for rating
+    if not use_ollama and os.getenv('ALLOW_OPENAI_API', 'false').lower() == 'true':
+        # Legacy metered-API path, OFF by default since 2026-12-06 (credits ran
+        # out mid-run and every call 429'd silently). Set ALLOW_OPENAI_API=true
+        # to re-enable. Otherwise fall through to llm_backend.
         return rate_title_with_openai(title, description)
     
     # Use Ollama
@@ -3336,15 +3332,9 @@ def rate_title_with_llm(title: str, description: str, model_preset: str = None) 
     Rating (1-10):
     """
     try:
-        response = ollama.chat(
-            model=model_name,  # Use the configurable model
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
-        )
+        import llm_backend
+        _text, _backend = llm_backend.complete(prompt, what="ebay_utils")
+        response = {"message": {"content": _text}}
         content = response["message"]["content"].strip()
 
         # Use the robust extraction function
@@ -3524,8 +3514,8 @@ def generate_description_with_llm(description: str, specifics: dict, model_prese
     # Check if we should use OpenAI (default) or Ollama
     use_ollama = os.getenv('USE_OLLAMA', 'false').lower() == 'true'
     
-    if not use_ollama:
-        # Use OpenAI
+    if not use_ollama and os.getenv('ALLOW_OPENAI_API', 'false').lower() == 'true':
+        # Legacy metered-API path, OFF by default since 2026-12-06.
         return generate_description_with_openai(description, specifics)
     
     # Use Ollama
@@ -3553,10 +3543,9 @@ Item Specifics:
 Write only the improved product description below. Do not return anything else. Make sure you use the limited HTML codes.  Do not tell me your reasoning. Do not use special characters like "✅".
 """
     try:
-        response = ollama.chat(
-            model=model_name,  # Use the configurable model
-            messages=[{"role": "user", "content": prompt}],
-        )
+        import llm_backend
+        _text, _backend = llm_backend.complete(prompt, what="ebay_utils")
+        response = {"message": {"content": _text}}
 
         content = response["message"]["content"].strip()
         cleaned_content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL)
@@ -3584,8 +3573,8 @@ def rate_description_with_llm(description: str, specifics: dict, model_preset: s
     # Check if we should use OpenAI (default) or Ollama
     use_ollama = os.getenv('USE_OLLAMA', 'false').lower() == 'true'
     
-    if not use_ollama:
-        # Use OpenAI for rating
+    if not use_ollama and os.getenv('ALLOW_OPENAI_API', 'false').lower() == 'true':
+        # Legacy metered-API path, OFF by default since 2026-12-06.
         return rate_description_with_openai(description, specifics)
     
     # Use Ollama
@@ -3614,10 +3603,9 @@ Product Description:
 Output ONLY a number from 1 to 10. Example: 7
 """
     try:
-        response = ollama.chat(
-            model=model_name,  # Use the configurable model
-            messages=[{"role": "user", "content": prompt}],
-        )
+        import llm_backend
+        _text, _backend = llm_backend.complete(prompt, what="ebay_utils")
+        response = {"message": {"content": _text}}
         content = response["message"]["content"].strip()
         
         # Use the robust extraction function
