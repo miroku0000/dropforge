@@ -2908,10 +2908,14 @@ def get_missing_item_specifics_report(
                     print(f"Generated new description - Rating: {new_rating}/10")
                     print(f"New description: {new_desc[:200]}{'...' if len(new_desc) > 200 else ''}")
 
-                    # OpenAI fallback if local model worse
+                    # Second-attempt fallback when the rewrite scored no better.
+                    # This used to call generate_description_with_openai DIRECTLY,
+                    # bypassing the _with_llm dispatcher -- so after the 2026-12-06
+                    # migration it was the one path still hitting the metered API.
+                    # It leaked 2 live 429 `credit_balance_exhausted` calls on the
+                    # 2026-12-07 run. Route it through the same backend chain.
                     if new_rating <= original_rating:
-                        # OpenAI generation with robust type checking
-                        raw_openai_desc = generate_description_with_openai(
+                        raw_openai_desc = generate_description_with_llm(
                             description, current_specs
                         )
                         print(f"DEBUG: generate_description_with_openai returned type: {type(raw_openai_desc)}, value: {repr(raw_openai_desc[:100] if isinstance(raw_openai_desc, str) else raw_openai_desc)}")
