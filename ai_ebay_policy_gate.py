@@ -56,7 +56,7 @@ import requests
 
 import config
 from policy_content_filter import (classify, strip_violations, unescape_description, scan,
-                                   external_refs, strip_external_refs,
+                                   external_refs, strip_external_refs, mask_phone_shaped,
                                    residual_is_infra_only)
 
 logging.basicConfig(
@@ -219,6 +219,7 @@ def main():
     stripped, quarantined, hidden_found, checked = [], [], [], 0
     extref_stripped, extref_quarantined = [], []
     beacon_only = []
+    phoneshape_masked = []
     quota_hit = False
     errors = 0
 
@@ -301,6 +302,37 @@ def main():
                 raw = clean
                 sev, detail = classify(title, raw, specs)
 
+        # PHONE-SHAPED PART NUMBERS (2026-12-09). Runs regardless of severity,
+        # for the same reason the external-ref pass does: classify() returns no
+        # `high` for "MPN: BZ-1537-197-0908", so a severity-gated pass would
+        # never look at it -- and eBay hid listing 227654355521 over exactly
+        # that string, seven minutes after it went live. See the long note on
+        # mask_phone_shaped(): masking only collapses the separators and keeps
+        # every digit, so applying it to an otherwise CLEAN listing is safe.
+        # It MUST stay after the strip passes above -- masking a real cued phone
+        # first would collapse its separators and leave PHONE unable to match,
+        # turning a strip into a cosmetic edit (test_mpn_phone_guard.py pins this).
+        masked_desc, masked_runs = mask_phone_shaped(raw)
+        if masked_runs:
+            log.warning("  PHONESHAPE %s asin=%s runs=%s", iid, asin,
+                        [o for o, _ in masked_runs][:4])
+            if args.apply:
+                try:
+                    ok = ebay_utils.update_item_description(iid, masked_desc)
+                except Exception as e:
+                    log.warning("  %s: phone-shape revise failed (%s) -- skipping",
+                                iid, str(e)[:90])
+                    errors += 1
+                else:
+                    phoneshape_masked.append((iid, asin, masked_runs))
+                    log.info("  -> %s; masked %d phone-shaped run(s)",
+                             "REVISED" if ok else "REVISE FAILED", len(masked_runs))
+                    gate_log({"ts": datetime.datetime.now().isoformat(), "iid": iid,
+                              "asin": asin,
+                              "action": "phoneshape_masked" if ok else "phoneshape_revise_failed",
+                              "masked": [list(m) for m in masked_runs[:5]]})
+                    raw = masked_desc
+
         if sev != "HIGH":
             continue
 
@@ -355,6 +387,7 @@ def main():
     log.info("  TOTAL listings revised by this run                 : %d",
              len(stripped) + len(extref_stripped))
     log.info("  beacon/infra residual logged (NOT quarantined): %d", len(beacon_only))
+    log.info("  phone-shaped part numbers masked             : %d", len(phoneshape_masked))
     if errors:
         log.warning("  per-listing errors skipped: %d", errors)
     if counts.get("INFRA"):

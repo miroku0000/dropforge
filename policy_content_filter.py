@@ -548,3 +548,67 @@ def sanitize_for_listing(html):
     should treat a non-empty residual as a quarantine signal.
     """
     return strip_external_refs(html)
+
+# ---------------------------------------------------------------------------
+# Generation-time masking of phone-SHAPED part numbers (2026-12-09).
+#
+# WHY: listing 227654355521 (Oversized Zero Gravity Chair, ASIN B0FQ5FTTJH) was
+# hidden by eBay under "Offering to Buy or Sell Outside of eBay" SEVEN MINUTES
+# after it went live. Its only contact-info-like string was the PriceYak-built
+# description line
+#
+#     MPN: BZ-1537-197-0908
+#
+# whose tail "1537-197-0908" reads as a phone number. PHONE above could not
+# match it for two deliberate reasons: its (?<![\w\-]) lookbehind rejects a run
+# sitting mid-token (added 2026-10-17 so MPN "600-100-1044-UG" would not strip a
+# legitimate specifics line), and it requires a 3-3-4 grouping while this is
+# 4-3-4. So classify() returned no `high`, the gate passed the listing, and eBay
+# hid it anyway. eBay's own detector is looser than ours.
+#
+# The fix is NOT to widen PHONE. Widening it would feed these runs to
+# strip_violations(), which deletes whole sentences -- and deleting "Product
+# Details Color: ... MPN: ... UPC: ..." to kill a part number is exactly the
+# destructive false positive the 2026-10-17 lookbehind was added to prevent.
+#
+# Instead: mask non-destructively. Collapse the SEPARATORS inside the run and
+# keep every digit, so "BZ-1537-197-0908" becomes "BZ-15371970908". The part
+# number stays fully recoverable, and the grouping cue eBay reads as a phone is
+# gone. Because it destroys no information, it is safe to apply mid-token and
+# without requiring a nearby phone cue -- the two restrictions that made PHONE
+# miss this.
+#
+# ORDER MATTERS: run this AFTER strip_violations(). A real phone in prose
+# ("call 555 123 4567") must be removed by PHONE first; masking it first would
+# collapse the separators and leave PHONE unable to match, silently converting a
+# strip into a cosmetic edit. See test_mpn_phone_guard.py.
+PHONE_SHAPED_RUN = re.compile(r"(?<!\d)(\d{3,4})[\s.\-](\d{3})[\s.\-](\d{4})(?!\d)")
+
+
+def mask_phone_shaped(description):
+    """Collapse separators in digit runs that could read as a phone number.
+
+    Non-destructive: every digit is preserved, only the grouping separators go.
+    Walks the text BETWEEN tags so markup, href values and query strings are
+    never touched. Returns (new_description, [(original, masked), ...]).
+    """
+    if not description:
+        return description, []
+
+    masked = []
+
+    def fix(node):
+        def repl(m):
+            orig = m.group(0)
+            new = m.group(1) + m.group(2) + m.group(3)
+            masked.append((orig, new))
+            return new
+        return PHONE_SHAPED_RUN.sub(repl, node)
+
+    out, last = [], 0
+    for m in re.finditer(r"<[^>]+>", description):
+        out.append(fix(description[last:m.start()]))
+        out.append(m.group(0))
+        last = m.end()
+    out.append(fix(description[last:]))
+    return "".join(out), masked
