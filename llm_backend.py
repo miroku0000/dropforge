@@ -31,6 +31,8 @@ log = logging.getLogger(__name__)
 
 CLAUDE_BIN = os.getenv("CLAUDE_BIN", "claude")
 CLAUDE_TIMEOUT = int(os.getenv("LLM_CLAUDE_TIMEOUT", "120"))
+# Sonnet is ample for item-specifics and rating work and has its own quota.
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "sonnet")
 OLLAMA_RUBY = os.getenv("OLLAMA_RUBY", "http://100.82.16.65:11434")
 OLLAMA_MAC = os.getenv("OLLAMA_MAC", "http://100.99.181.124:11434")
 # The two Ollama hosts do NOT carry the same models -- ruby has gemma3:4b,
@@ -73,10 +75,26 @@ def _alert(key, msg):
 
 
 def _claude(prompt, timeout=None):
-    r = subprocess.run([CLAUDE_BIN, "-p", prompt], capture_output=True, text=True,
+    # Pin the model. The CLI default is whatever the account's current default
+    # is, and on 2026-12-08 that was Fable -- whose own weekly limit was spent,
+    # so every Step 8 call fell through to Ollama (365 alerts in one day) while
+    # sonnet/haiku/opus on the SAME subscription answered fine. Naming the model
+    # keeps Step 8 off a quota we do not control the default of.
+    cmd = [CLAUDE_BIN, "-p"]
+    if CLAUDE_MODEL:
+        cmd += ["--model", CLAUDE_MODEL]
+    # Close stdin explicitly. Inheriting the parent's makes the CLI wait 3s for
+    # piped input on EVERY call before proceeding -- pure latency across the
+    # hundreds of Step 8 calls an airotate run makes.
+    r = subprocess.run(cmd + [prompt], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL,
                        timeout=timeout or CLAUDE_TIMEOUT)
     if r.returncode != 0:
-        raise RuntimeError("claude rc=%s %s" % (r.returncode, (r.stderr or "")[:160]))
+        # Include stdout, not just stderr: the CLI prints quota messages
+        # ("You've hit your <model> limit - resets ...") on STDOUT, so a
+        # stderr-only error reads as a bare "rc=1" and hides the real cause.
+        detail = ((r.stderr or "").strip() or (r.stdout or "").strip())[:200]
+        raise RuntimeError("claude rc=%s %s" % (r.returncode, detail))
     out = (r.stdout or "").strip()
     if not out:
         raise RuntimeError("claude returned empty output")
@@ -118,12 +136,21 @@ def complete(prompt, timeout=None, what="llm call"):
             _stats[name] += 1
             log.debug("%s via %s in %.1fs", what, name, time.time() - t0)
             if name != "claude" and PREFERRED == "claude":
+                # Name the actual failure. Reporting only "unavailable" cost a
+                # day of Step 8 running on the fallback while the cause (a spent
+                # quota on the CLI's default model) sat unlogged.
                 _alert("fallback_" + name,
                        "subscription path (claude) unavailable -- Step 8 fell back to %s. "
-                       "Output still produced, but check the Claude CLI." % name)
+                       "Output still produced, but check the Claude CLI. Cause -> %s"
+                       % (name, "; ".join(errors) or "unknown"))
             return out, name
         except Exception as e:
-            errors.append("%s: %s" % (name, str(e)[:120]))
+            detail = "%s: %s" % (name, str(e)[:200])
+            errors.append(detail)
+            # Log every fallback at WARNING, not just a total outage: a backend
+            # that quietly stops answering is exactly what needs to be visible.
+            log.warning("LLM backend %s failed for %s -- trying the next one. %s",
+                        name, what, detail)
     _stats["failed"] += 1
     msg = ("ALL LLM backends failed for %s. Tried -> %s. AI listing improvement is "
            "DOWN; listings are going live unrated." % (what, " | ".join(errors)))
