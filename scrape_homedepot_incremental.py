@@ -358,7 +358,9 @@ def main():
             if rec["hd_item"] in seen:
                 rejects["already seen"] = rejects.get("already seen", 0) + 1
                 continue
-            why = reject_reason(rec, args, brands)
+            from fcc_gate import check
+            allowed, reason = check(rec["hd_item"], rec["title"], retailer="homedepot")
+            why = reject_reason(rec, args, brands) if allowed else reason
             if why:
                 b = reject_bucket(why)
                 rejects[b] = rejects.get(b, 0) + 1

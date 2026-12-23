@@ -82,6 +82,10 @@ OLLAMA_BASE_URL = _ollama_base()
 OLLAMA_GENERATE_URL = OLLAMA_BASE_URL + "/api/generate"
 OLLAMA_CHAT_URL = OLLAMA_BASE_URL + "/api/chat"
 OLLAMA_TAGS_URL = OLLAMA_BASE_URL + "/api/tags"
+# /api/ps lists models currently resident in VRAM. Step 8 prefers a resident
+# model over swapping one in: /api/tags answering is NOT a health signal, and a
+# cold load behind another model's lease stalls generate for the full timeout.
+OLLAMA_PS_URL = OLLAMA_BASE_URL + "/api/ps"
 
 # --- eBay (Trading / OAuth app credentials) ---------------------------------
 # Note: per-call eBay auth tokens live in credentials.txt (also gitignored);

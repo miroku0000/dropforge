@@ -148,3 +148,16 @@ margin_guard_state.json
 # One-off scratch scripts in the repo root (dated probes from working sessions).
 # Finished ones are moved to archive/scratch/<YYYY-MM>/.
 /_*.py
+
+# Ruby store operations queue
+/manual-amazon-click-through-queue.local.md
+
+# Session scratch output, raw API dumps, run-once markers (may hold buyer data)
+/_*.txt
+/_*.xml
+/_*.once
+
+# File backups
+backups/
+*.bak
+*.bak_*

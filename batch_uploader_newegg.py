@@ -41,8 +41,13 @@ def login(account_id, api_key):
     return response.json()["token"]
 
 
-def upload_batch_to_priceyak(product_ids, token):
+def upload_batch_to_priceyak(product_ids, token, titles=None):
     """Upload a batch of Newegg item numbers to PriceYak."""
+    from fcc_gate import ready
+    from listing_prefilter import NoopResp
+    product_ids = ready(product_ids, titles, retailer="newegg")
+    if not product_ids:
+        return NoopResp()
     url = f"https://www.priceyak.com:443/v0/account/{account_id}/requests/create_batch"
     headers = {
         "Content-Type": "application/json",
@@ -69,7 +74,9 @@ def upload_batch_to_priceyak(product_ids, token):
         "product_ids": product_ids,
         "source": SOURCE,
     }
-    return requests.post(url, headers=headers, json=json_data)
+    response = requests.post(url, headers=headers, json=json_data)
+    response.submitted_ids = product_ids
+    return response
 
 
 def _product_ids_from_items(items):
@@ -118,10 +125,16 @@ def monitor_and_upload():
                 print(f"\n🚀 Uploading batch of {len(product_ids)} Newegg items...")
                 print(f"Items: {product_ids[:5]}{'...' if len(product_ids) > 5 else ''}")
                 try:
-                    response = upload_batch_to_priceyak(product_ids, token)
+                    titles = {str(x["data"]["newegg_item"]): x["data"].get("title")
+                              for x in items if (x.get("data") or {}).get("newegg_item")}
+                    response = upload_batch_to_priceyak(product_ids, token, titles)
                     if response.status_code == 200:
                         print(f"✓ Successfully uploaded batch {upload_count + 1}")
-                        batch_manager.mark_uploaded(items)
+                        submitted = set(getattr(response, "submitted_ids", ()))
+                        accepted = [x for x in items if str(x["data"].get("newegg_item")) in submitted]
+                        if accepted:
+                            batch_manager.mark_uploaded(accepted)
+                        print(f"Submitted {len(accepted)} of {len(items)} after policy checks")
                         upload_count += 1
                         last_upload_time = time.time()
                     else:

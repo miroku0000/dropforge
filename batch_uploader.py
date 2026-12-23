@@ -34,10 +34,10 @@ def login(account_id, api_key):
     return response.json()["token"]
 
 
-def upload_batch_to_priceyak(product_ids, token):
+def upload_batch_to_priceyak(product_ids, token, titles=None):
     """Upload a batch of product IDs to PriceYak (pre-filtered to skip predictable rejects)"""
     from listing_prefilter import clean, NoopResp
-    product_ids = clean(product_ids, token=token, label="batch")
+    product_ids = clean(product_ids, token=token, label="batch", titles=titles)
     if not product_ids:
         return NoopResp()
     url = f"https://www.priceyak.com:443/v0/account/{account_id}/requests/create_batch"
@@ -70,6 +70,7 @@ def upload_batch_to_priceyak(product_ids, token):
     }
 
     response = requests.post(url, headers=headers, json=json_data)
+    response.submitted_ids = product_ids
     return response
 
 
@@ -120,11 +121,25 @@ def monitor_and_upload():
                 )
 
                 try:
-                    response = upload_batch_to_priceyak(product_ids, token)
+                    titles = {str(x["data"]["asin"]): x["data"].get("title")
+                              for x in items if (x.get("data") or {}).get("asin")}
+                    # Batch requests cannot set the item specific, even for specs-only RF matches.
+                    from fcc_gate import GATE_LOG, _log
+                    verified = {str(x["data"]["asin"]): x["data"]["fcc_verified_id"]
+                                for x in items if x.get("data", {}).get("fcc_verified_id")}
+                    for asin, value in verified.items():
+                        _log(GATE_LOG, dict(stage="publish", asin=asin, title=titles.get(asin),
+                                            decision="hold", allow=False, fcc_id=value,
+                                            reason="cannot populate FCC ID before publication"))
+                    response = upload_batch_to_priceyak([a for a in product_ids if a not in verified], token, titles)
 
                     if response.status_code == 200:
                         print(f"✓ Successfully uploaded batch {upload_count + 1}")
-                        batch_manager.mark_uploaded(items)
+                        submitted = set(getattr(response, "submitted_ids", ()))
+                        accepted = [x for x in items if str(x["data"].get("asin")) in submitted]
+                        if accepted:
+                            batch_manager.mark_uploaded(accepted)
+                        print(f"Submitted {len(accepted)} of {len(items)} after policy checks")
                         upload_count += 1
                         last_upload_time = time.time()  # Reset idle timer on successful upload
                     else:

@@ -11,11 +11,9 @@ WHY (2026-12-06)
 ORDER (Randy, 2026-12-06): subscription first, local second.
     1. claude      -- `claude -p`, billed to Randy's Claude subscription, not
                       metered API credits. Measured 5.3s/call, exact output.
-    2. ollama_ruby -- ruby's Ollama on the tailnet (OLLAMA_HOST). ~0.7s/call.
-    3. ollama_mac  -- the MacBook, for when ruby is down.
-
-    Codex was tested and rejected: `codex exec` returns rc=1 and blocks reading
-    stdin, and took 15-16s even to fail.
+    2. codex       -- OpenAI Codex CLI with its own login.
+    3. ollama_ruby -- ruby's Ollama on the tailnet (OLLAMA_HOST). ~0.7s/call.
+    4. ollama_mac  -- the MacBook, for when ruby is down.
 
 EVERY backend failing is an ALERT, not a log line. That is the specific thing
 that went wrong today, so it is the thing this module refuses to do quietly.
@@ -25,7 +23,9 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import time
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ CLAUDE_BIN = os.getenv("CLAUDE_BIN", "claude")
 CLAUDE_TIMEOUT = int(os.getenv("LLM_CLAUDE_TIMEOUT", "120"))
 # Sonnet is ample for item-specifics and rating work and has its own quota.
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "sonnet")
+CODEX_BIN = os.getenv("CODEX_BIN", "codex")
+CODEX_TIMEOUT = int(os.getenv("LLM_CODEX_TIMEOUT", "120"))
 OLLAMA_RUBY = os.getenv("OLLAMA_RUBY", "http://100.82.16.65:11434")
 OLLAMA_MAC = os.getenv("OLLAMA_MAC", "http://100.99.181.124:11434")
 # The two Ollama hosts do NOT carry the same models -- ruby has gemma3:4b,
@@ -43,10 +45,10 @@ OLLAMA_MAC_MODEL = os.getenv("OLLAMA_MAC_MODEL", "granite4.2:3b")
 OLLAMA_TIMEOUT = int(os.getenv("LLM_OLLAMA_TIMEOUT", "120"))
 
 # Which backend to try first. "claude" per Randy 2026-12-06; set LLM_BACKEND
-# to "ollama" to skip the subscription (e.g. for a bulk catch-up run).
+# to "ollama" to try the local models first (e.g. for a bulk catch-up run).
 PREFERRED = os.getenv("LLM_BACKEND", "claude").lower()
 
-_stats = {"claude": 0, "ollama_ruby": 0, "ollama_mac": 0, "failed": 0}
+_stats = {"claude": 0, "codex": 0, "ollama_ruby": 0, "ollama_mac": 0, "failed": 0}
 _alerted = set()
 
 
@@ -101,6 +103,30 @@ def _claude(prompt, timeout=None):
     return out
 
 
+def _codex(prompt, timeout=None):
+    env = os.environ.copy()
+    env.pop("OPENAI_API_KEY", None)
+    env.pop("CODEX_API_KEY", None)
+    with tempfile.TemporaryDirectory(prefix="listing-codex-") as workdir:
+        answer = Path(workdir) / "answer.txt"
+        cmd = [CODEX_BIN, "exec", "--ignore-user-config", "--ephemeral",
+               "--skip-git-repo-check", "--sandbox", "read-only",
+               "-c", 'approval_policy="never"', "--output-last-message", str(answer), "-"]
+        result = subprocess.run(
+            cmd, cwd=workdir, env=env, capture_output=True, encoding="utf-8",
+            input="Complete the text request below using only the supplied information. "
+                  "Do not use tools or access files. Return only the requested output.\n\n" + prompt,
+            timeout=timeout or CODEX_TIMEOUT,
+        )
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            raise RuntimeError("codex rc=%s %s" % (result.returncode, detail[-1][:160] if detail else ""))
+        out = answer.read_text(encoding="utf-8").strip() if answer.is_file() else ""
+        if not out:
+            raise RuntimeError("codex returned empty output")
+        return out
+
+
 def _ollama(base, prompt, timeout=None, model=None):
     import requests
     r = requests.post(base + "/api/chat", timeout=timeout or OLLAMA_TIMEOUT,
@@ -115,10 +141,11 @@ def _ollama(base, prompt, timeout=None, model=None):
 
 def _chain():
     order = [("claude", lambda p, t: _claude(p, t)),
+             ("codex", lambda p, t: _codex(p, t)),
              ("ollama_ruby", lambda p, t: _ollama(OLLAMA_RUBY, p, t)),
              ("ollama_mac", lambda p, t: _ollama(OLLAMA_MAC, p, t, OLLAMA_MAC_MODEL))]
-    if PREFERRED.startswith("ollama"):          # explicit local-only override
-        order = order[1:] + order[:1]
+    if PREFERRED.startswith("ollama"):
+        order = order[2:] + order[:2]
     return order
 
 

@@ -132,8 +132,33 @@ def _is_refunded(o):
     return "refund" in (str(ret.get("code") or "") + str(ret.get("state") or "")).lower()
 
 
+# Approval can precede PriceYak's cancelled flag. A lock or a request alone
+# is not approval (manual fulfilments are routinely locked too).
+_BUYER_CANCEL = re.compile(
+    r"^buyer\s+(?:cancell?ation\s+approved|cancell?ed)\b"
+    r"(?=\s*(?:$|[-,:|.]|\d|on\s+ebay\b|do\s+not\s+fulfill\b|order\s+locked\b))",
+    re.I,
+)
+
+
+def is_cancelled(o):
+    if o.get("cancelled"):
+        return True
+    note = ((o.get("frontend_details") or {}).get("orderNotes") or "").strip()
+    if not _BUYER_CANCEL.match(note):
+        return False
+    # A note alone must never erase evidence of a supplier purchase.
+    zr = o.get("zinc_response_blob")
+    paid = isinstance(zr, dict) and (zr.get("price_components") or {}).get("converted_payment_total")
+    return not (paid or o.get("fulfillment_order_id") or o.get("marked_shipped")
+                or o.get("state") in ("success", "fulfilled_externally")
+                or parse_note_cost(note) is not None)
+
+
 def cost_of(o):
-    """Return (cost, source, note). source in {zinc, note, refunded, none}."""
+    """Return (cost, source, note). source in {zinc, note, cancelled, refunded, none}."""
+    if is_cancelled(o):
+        return 0.0, "cancelled", ((o.get("frontend_details") or {}).get("orderNotes") or "")
     if _is_refunded(o):
         return 0.0, "refunded", ((o.get("frontend_details") or {}).get("orderNotes") or "")
     zr = o.get("zinc_response_blob")
@@ -160,7 +185,7 @@ def main():
     token = py_login()
     orders = fetch_orders_until(token, start)
     month_orders = [o for o in orders
-                    if start <= (o.get("created_time") or 0) < end and not o.get("cancelled")]
+                    if start <= (o.get("created_time") or 0) < end and not is_cancelled(o)]
 
     cogs = 0.0
     revenue = 0.0

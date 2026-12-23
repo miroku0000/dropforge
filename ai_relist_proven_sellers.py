@@ -160,6 +160,7 @@ def submit_to_priceyak(asins, token):
             "source": "amazon",
         },
     )
+    resp.submitted_ids = asins
     return resp
 
 
@@ -220,7 +221,7 @@ def main():
     resp = submit_to_priceyak(asins, token)
     print(f"PriceYak response: {resp.status_code}")
     if resp.status_code == 200:
-        log.info(f"Successfully submitted {len(asins)} ASINs for relisting")
+        log.info("Submitted %s ASINs for relisting", len(getattr(resp, "submitted_ids", ())))
     else:
         log.error(f"PriceYak error: {resp.text}")
 

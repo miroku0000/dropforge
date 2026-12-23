@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+For stuck orders routed to manual Amazon fulfillment on ruby, follow the
+[manual Amazon ordering SOP](docs/manual-amazon-ordering-sop.md) and consult
+`manual-amazon-click-through-queue.local.md` in the repository root.
+
 ## Project Overview
 
 This is an eBay automation and product listing management system that integrates with eBay's API, Amazon product data, and various e-commerce platforms. The codebase includes tools for:

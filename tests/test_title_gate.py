@@ -89,6 +89,8 @@ def test_prefilter_drops_by_title(tmp_path, monkeypatch):
     titles = {"B000000001": "Stainless Steel Mixing Bowls", "B000000002": "Wireless Earbuds Bluetooth 5.3",
               "B000000003": "Hand Sanitizer Gel 8 oz", "B000000004": "Terro Liquid Ant Baits",
               "B000000005": "Stopwatt Power Saver"}
+    monkeypatch.setattr("fcc_gate.GATE_LOG", tmp_path / "fcc.jsonl")
+    monkeypatch.setattr("fcc_gate._fetch", lambda *args: "")
     kept, dropped = listing_prefilter.filter_asins(list(titles) + ["B000000006"], titles=titles)
     assert kept == ["B000000001", "B000000006"]            # no title -> cannot be judged, passes
     assert dropped["pest_title"] == ["B000000003", "B000000004"]

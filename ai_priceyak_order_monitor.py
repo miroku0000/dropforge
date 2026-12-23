@@ -180,7 +180,7 @@ def _is_cancelled(o):
 
 
 def _is_locked(o):
-    return bool(_LOCK_TOKEN.search(_notes(o)))
+    return o.get("disable_ao") is True or bool(_LOCK_TOKEN.search(_notes(o)))
 
 
 def _never_placed(o):

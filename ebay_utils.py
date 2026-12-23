@@ -363,15 +363,23 @@ Instructions:
 Return only the HTML content, ready to be used directly in an eBay listing.
 """
     try:
-        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-        response = client.chat.completions.create(
-            model=OPENAI_MODEL,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.7,
-            max_tokens=750,
-        )
+        try:
+            client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+            response = client.chat.completions.create(
+                model=OPENAI_MODEL,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.7,
+                max_tokens=750,
+            )
+            content = response.choices[0].message.content
+        except Exception as e:
+            if getattr(e, "status_code", None) != 429:
+                raise
+            logging.warning("OpenAI API rate or quota limit for description generation. Trying Codex CLI.")
+            from llm_backend import _codex
+            content = _codex(prompt)
         ret = (
-            response.choices[0].message.content
+            content
             .strip()
             .replace("<p>```html</p>", "")
             .replace("<p>```</p>", "")
@@ -2420,6 +2428,34 @@ EBAY_SPECIFIC_VALUE_CHAR_LIMIT = 65
 EBAY_MAX_TOTAL_SPECIFICS = 45  # Maximum total number of specifics to aim for
 
 
+# How long to wait on one Ollama generate call. The old value was 3000s: when
+# another model held the GPU, a single item blocked Step 8 for 50 minutes, and
+# the Dec 15 chain logged 54 such timeouts and never finished (36h, killed by
+# hand). Bounded so a contended GPU costs one item, not the run.
+OLLAMA_GENERATE_TIMEOUT = int(os.getenv('OLLAMA_GENERATE_TIMEOUT', '180'))
+
+
+def resident_ollama_model(timeout=5):
+    """Name of a model already loaded in VRAM, or None.
+
+    Ollama serves one model at a time per GPU. Asking for a different one makes
+    it evict and cold-load, which blocks generate until the resident model's
+    lease expires -- that is the Step 8 stall. Reusing whatever is already
+    resident removes the contention entirely.
+    """
+    try:
+        r = requests.get(config.OLLAMA_PS_URL, timeout=timeout)
+        if r.status_code != 200:
+            return None
+        for m in (r.json() or {}).get('models') or []:
+            name = m.get('name') or m.get('model')
+            if name:
+                return name
+    except Exception:
+        return None
+    return None
+
+
 def get_ollama_model(preset='balanced'):
     """
     Get the Ollama model name for a given preset.
@@ -2434,10 +2470,20 @@ def get_ollama_model(preset='balanced'):
     # If preset is already a model name (contains ':'), return it directly
     if ':' in str(preset):
         return preset
-    
-    # Otherwise look up the preset
+
     model_info = OLLAMA_MODELS.get(preset, OLLAMA_MODELS['balanced'])
-    return model_info['name']
+    wanted = model_info['name']
+
+    # Prefer a model already resident in VRAM. Set OLLAMA_PIN_MODEL=1 to
+    # force the preset instead (accepting a cold load and possible stall).
+    if os.getenv('OLLAMA_PIN_MODEL', '0') != '1':
+        resident = resident_ollama_model()
+        if resident and resident != wanted:
+            print(f"[LLM] '{wanted}' not resident; using loaded model "
+                  f"'{resident}' to avoid GPU contention "
+                  f"(OLLAMA_PIN_MODEL=1 to override)")
+            return resident
+    return wanted
 
 
 def print_available_models():
@@ -2458,7 +2504,7 @@ def generate_specifics_with_ollama(
     item_id: str,  # Cache based on item_id
     description: str,  # Include description hash in cache key implicitly
     missing_specifics: tuple,  # Include tuple of missing specifics hash implicitly
-    ollama_model: str = OLLAMA_DEFAULT_MODEL,
+    ollama_model: str | None = None,  # None -> resolved at CALL time (see below)
     ollama_url: str = OLLAMA_DEFAULT_URL,
 ) -> dict | None:
     """
@@ -2479,6 +2525,11 @@ def generate_specifics_with_ollama(
               Returns {} if no suggestions could be generated or validated.
     """
     # Cache handles check/storage based on function args (item_id, description, missing_specifics, etc.)
+    # Resolved here, not in the signature default: a module-level default is
+    # frozen at import, so Step 8 (which passes no model) never saw the
+    # resident-model check and kept asking for a model the GPU had evicted.
+    if ollama_model is None:
+        ollama_model = get_ollama_model(DEFAULT_MODEL_PRESET)
     print(
         f"[LLM CALL] Asking Ollama model '{ollama_model}' for ItemID {item_id} (may be cached). Missing: {missing_specifics}"
     )
@@ -2534,7 +2585,8 @@ Return ONLY the JSON object, nothing else.
         # print(prompt)
         # print("prompt_______________________")
         response = requests.post(
-            ollama_url, headers=headers, data=json.dumps(data_payload), timeout=3000
+            ollama_url, headers=headers, data=json.dumps(data_payload),
+            timeout=OLLAMA_GENERATE_TIMEOUT
         )
         response.raise_for_status()  # Check for 4xx/5xx errors
 

@@ -51,7 +51,7 @@ def main(argv=None):
     # it is worth saying out loud even though Ollama will carry the run.
     if llm_backend.PREFERRED == "claude" and "claude" not in ok:
         msg = ("Subscription LLM path (claude) is DOWN -- falling back to %s. "
-               "Step 8 still runs, but on the local models." % ", ".join(ok))
+               "Step 8 still runs on the available backends." % ", ".join(ok))
         print("  " + msg)
         try:
             import notify

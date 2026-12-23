@@ -64,6 +64,11 @@ PY_API_KEY = config.PY_API_KEY
 
 IRC_URL = "https://resolution.ebay.com/rw/IssueResolutionCenter"
 
+# How long to wait for the page's own RegulatoryCenterQuery?key=listingIssues call,
+# which carries the listing ids. It is lazy and scroll-triggered: measured at
+# t+32.4s on 2026-12-08, so anything near 20s loses the ids entirely.
+IRC_DATA_TIMEOUT_S = 90
+
 DATA_DIR = os.path.join("d:\\", "zikprocessor", "data")
 KILL_FILE = os.path.join(DATA_DIR, "kill.txt")
 BLACKLIST_ADD_FILE = os.path.join(DATA_DIR, "blacklist_add.txt")
@@ -269,15 +274,24 @@ def scrape_irc():
             # (the old button[id^="product-"] rows are gone), so the scrape below
             # found 0 rows for two months while eBay showed 100+ issues. Read the
             # page's own data call instead.
-            for _ in range(20):
-                if captured:
-                    break
-                time.sleep(1)
+            # The call is lazy: measured 2026-12-08 it landed at t+32.4s, and it
+            # only fires once the list scrolls into view. The old 20s no-scroll
+            # wait therefore timed out every run and silently fell through to the
+            # id-less page-text path, which is why kill.txt went empty while eBay
+            # showed 110 issues. Scroll while waiting, and wait long enough.
+            deadline = time.time() + IRC_DATA_TIMEOUT_S
+            while time.time() < deadline and not captured:
+                page.mouse.wheel(0, 2500)
+                time.sleep(1.0)
             if captured:
+                waited = IRC_DATA_TIMEOUT_S - (deadline - time.time())
                 rows = rows_from_issues_json(captured[-1])
-                log.info(f"Read {len(rows)} flagged listing(s) from the page's listing-issues data.")
+                log.info("Read %d flagged listing(s) from the page's listing-issues data "
+                         "(arrived after %.0fs).", len(rows), waited)
                 return rows
-            log.warning("Listing-issues data call not seen; falling back to the rendered rows.")
+            log.warning("Listing-issues data call not seen after %ds; falling back to the "
+                        "rendered rows (NO item ids -- nothing will be actionable).",
+                        IRC_DATA_TIMEOUT_S)
             text_rows = rows_from_page_text(page)
             if text_rows:
                 log.info("Read %d flagged listing(s) from the rendered page text.", len(text_rows))

@@ -1,112 +1,170 @@
-# -*- coding: utf-8 -*-
-"""Scrape-time FCC gate: decide an RF product BEFORE the listing is created.
-
-WHY (proposed 2026-12-02, built 2026-12-05)
-    eBay hides an RF listing with no FCC ID within minutes of creation, and a
-    hide counts against the account whether or not we end the listing later.
-    The response so far was blunt: title_gate refuses EVERY RF-scope title, so
-    a perfectly listable device with a published FCC ID never gets sourced.
-
-    This gate replaces that blanket refusal with the actual question: does the
-    source Amazon page publish an FCC ID? If yes the product is listable (the
-    FCC guard will put the ID on the listing). If no, reject it here -- before
-    submission -- and remember the ASIN so we never pay the fetch again.
-
-SCOPE
-    Only titles already in ai_ebay_fcc_guard.in_rf_scope() reach the network.
-    Everything else returns allow immediately, so the cost is bounded to the
-    RF slice of a scrape rather than the whole batch.
-
-FAIL-OPEN vs FAIL-CLOSED
-    A fetch that fails (Crawlbase error, bot block, timeout) returns
-    allow=False with reason "unverified". For this gate that is the cheap
-    direction: skipping one sourcing candidate costs nothing, while listing an
-    RF device whose FCC ID we could not confirm risks a policy hide.
-"""
+"""Source evidence and final publication policy for the store's PriceYak routes."""
+import datetime
 import json
-import logging
-import os
+import re
+from pathlib import Path
 
+import title_gate
+import fcc_scope
+import logging
 log = logging.getLogger(__name__)
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
-GATE_LOG = os.path.join(DATA_DIR, "fcc_gate_log.jsonl")
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+GATE_LOG = DATA_DIR / "fcc_gate_log.jsonl"
+SECTIONS = ("#feature-bullets,#productOverview_feature_div,#productDescription,"
+            "#productDetails_techSpec_section_1,#productDetails_detailBullets_sections1,"
+            "#prodDetails,#productDetails_feature_div,#detailBullets_feature_div,#technicalSpecifications_section_1,#legalDisclaimer_feature_div")
 
 
 def _guard():
-    import ai_ebay_fcc_guard as G
-    return G
+    import ai_ebay_fcc_guard
+    return ai_ebay_fcc_guard
 
 
 def in_scope(title):
-    """True when the title is an RF device the gate must verify."""
+    return (title_gate.why(title) or "").startswith(("rf:", "radio:"))
+
+
+def _log(path, row):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(dict(row, ts=datetime.datetime.now().astimezone().isoformat())) + "\n")
+
+
+def source(asin, page):
+    """Bind to the selected child ASIN. Never use parent URLs or recommendations."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(page, "lxml")
+    title = soup.select_one("#productTitle")
+    selected = {str(x.get("value", "")).strip().upper()
+                for x in soup.select('input[name="ASIN"],input#ASIN') if x.get("value")}
+    if (not re.fullmatch("[A-Z0-9]{10}", asin) or selected != {asin} or not title
+            or not title.get_text(strip=True) or soup.select_one("#captchacharacters,form[action*='validateCaptcha']")):
+        raise ValueError("unverified ASIN or variant")
+    for tag in soup.select("script,style,noscript,template,[hidden],.aok-hidden,#customerReviews,#sims-consolidated-1_feature_div"):
+        tag.decompose()
+    sections = [x.get_text(" ", strip=True) for x in soup.select(SECTIONS)
+                if not x.find_parent(id="sims-consolidated-1_feature_div")]
+    specs = "\n".join(filter(None, sections))
+    if not specs:
+        raise ValueError("missing product details")
+    return title.get_text(" ", strip=True), specs
+
+
+def evidence(asin, page, model=None):
+    return _evidence(*source(asin, page), model)
+
+
+def _evidence(title, specs, model):
+    models = set(re.findall(r"(?i)\b(?:item model number|model number)\s*[:#]?\s*([a-z0-9][\w.-]*)", specs))
+    models = {m.rstrip(".").lower() for m in models}
+    if len(models) > 1 or (model and model.casefold() not in {m.casefold() for m in models}):
+        return None, "unverified model"
+    value, why = _guard().find_fcc_id(specs)
+    if value and (not models or not all(re.search(r"\d", m) and m not in {"000", "0"} for m in models)):
+        return None, "unverified model"
+    return value, why
+
+
+def _fetch(asin, token):
+    if not token:
+        import alt_source
+        token = alt_source.crawlbase_token()
+    for attempt in range(2):
+        page, err = _guard().amazon_page(asin, token)
+        if page and not err:
+            return page
+    raise ValueError("source unavailable after retry")
+
+
+def source_signal(specs):
+    """Only inspect product sections. Related products and ads are out of scope."""
+    match = fcc_scope.STRONG.search(specs)
+    return match.group() if match else None
+
+
+def check(asin, title, cb_token=None, fetch=None, *, stage="scrape", retailer="amazon",
+          model=None, log_path=None, specific=None, product_page=None):
+    """A source pass is not permission to send an ASIN-only publication request."""
+    asin = str(asin).strip().upper()
+    title = (title or "").strip()
+    def finish(action, why, value=None):
+        _log(log_path or GATE_LOG, dict(asin=asin, title=title, stage=stage, retailer=retailer,
+                                       decision=action, allow=action == "pass", reason=why, fcc_id=value))
+        return action == "pass", why
+
+    if stage not in {"scrape", "publish", "retry", "review"}:
+        return finish("hold", "unverified: invalid stage")
+    page = product_page
     try:
-        ok, _ = _guard().in_rf_scope(title or "", "")
-        return bool(ok)
-    except Exception as e:                      # never break sourcing
-        log.warning("fcc_gate: RF scope check unavailable (%s)", str(e)[:100])
-        return False
+        missing_title = title.lower() in ("", "n/a", "none", "unknown")
+        if missing_title or page is not None:
+            if retailer != "amazon":
+                return finish("hold", "unverified: missing title")
+            if page is None:
+                page = fetch(asin) if fetch else _fetch(asin, cb_token)
+            actual, details = source(asin, page)
+            if missing_title or not title_gate.why(title):
+                title = actual
+            signal = source_signal(details)
+            if signal and not title_gate.why(title) and not fcc_scope.passive(title):
+                title = title + " " + signal
+        why = title_gate.why(title)
+        if not why:
+            return finish("pass", "not RF")
+        if why.startswith("hold:") or "scope unavailable" in why:
+            return finish("hold", why)
+        if not why.startswith("rf:"):
+            return finish("reject", why)
+        if retailer != "amazon":
+            return finish("hold", "unverified: no exact Amazon mapping")
+        if page is None:
+            page = fetch(asin) if fetch else _fetch(asin, cb_token)
+        actual, details = source(asin, page)
+        actual_rule = title_gate.why(actual)
+        if actual_rule and (actual_rule.startswith("hold:") or "scope unavailable" in actual_rule):
+            return finish("hold", actual_rule)
+        if actual_rule and not actual_rule.startswith("rf:"):
+            return finish("reject", actual_rule)
+        if (fcc_scope.nonradio(actual) and not fcc_scope.STRONG.search(details)
+                and not re.search(r"(?i)\b(?:infrared|IR)[ -](?:remote|control)", actual)):
+            return finish("hold", "unverified: source/title conflict")
+        if re.search(r"(?i)\b(?:infrared|IR)[ -](?:remote|control)|remote (?:control )?uses infrared", actual + " " + details) and not fcc_scope.STRONG.search(title + " " + actual + " " + details):
+            return finish("pass", "source confirms infrared remote")
+        value, note = _evidence(actual, details, model)
+        if not value:
+            if note.startswith(("unverified", "conflicting")):
+                return finish("hold", note)
+            if (fcc_scope.REVIEW.search(fcc_scope.normalize(title))
+                    and not (fcc_scope.STRONG.search(actual + " " + details)
+                             or fcc_scope.DEVICE.search(actual)
+                             or re.search(r"(?i)\b(?:pair wirelessly|radio frequency|wireless connection)\b", details))):
+                return finish("hold", "unverified: ambiguous RF capability, no FCC ID")
+            return finish("reject", "RF device, no FCC ID on source page")
+        if stage == "publish" and specific != value:
+            return finish("hold", "cannot populate FCC ID before publication", value)
+        return finish("pass", "FCC ID " + value, value)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as exc:
+        return finish("hold", "unverified: " + type(exc).__name__)
 
 
-def check(asin, title, cb_token=None, fetch=None):
-    """(allow, reason) for one sourcing candidate.
-
-    allow=True  -> not RF, or RF with a published FCC ID
-    allow=False -> RF with no FCC ID on the source page, or unverifiable
-    """
-    if not in_scope(title):
-        return True, "not RF"
-    G = _guard()
-    if fetch is None:
-        if cb_token is None:
-            try:
-                import alt_source
-                cb_token = alt_source.crawlbase_token()
-            except Exception as e:
-                return False, "unverified: no crawlbase token (%s)" % str(e)[:60]
-
-        def fetch(a):
-            html, err = G.amazon_page(a, cb_token)
-            if err or not html:
-                raise RuntimeError(err or "empty page")
-            return html
-
-    try:
-        html = fetch(asin)
-    except Exception as e:
-        return False, "unverified: source page fetch failed (%s)" % str(e)[:70]
-
-    # find_fcc_id returns (value, where) -- (None, why-not) when absent.
-    fcc, where = G.find_fcc_id(html)
-    if fcc:
-        return True, "FCC ID %s" % fcc
-    return False, "RF device, no FCC ID on source page (%s)" % str(where)[:70]
+def ready(ids, titles=None, retailer="amazon", stage="publish"):
+    """All current create_batch adapters send IDs only, never a verified specific."""
+    return [a for a in ids if check(a, (titles or {}).get(a), stage=stage, retailer=retailer)[0]]
 
 
-def split(candidates, cb_token=None, fetch=None, log_path=GATE_LOG):
-    """({asin: title} allowed, {asin: reason} rejected) for {asin: title}."""
+def split(candidates, cb_token=None, fetch=None, log_path=None):
     ok, bad = {}, {}
     for asin, title in (candidates or {}).items():
-        allow, reason = check(asin, title, cb_token=cb_token, fetch=fetch)
+        allow, reason = check(asin, title, cb_token, fetch, log_path=log_path)
         if allow:
             ok[asin] = title
         else:
             bad[asin] = reason
-        if not allow:
-            _log(log_path, {"asin": asin, "title": (title or "")[:120],
-                            "allow": allow, "reason": reason})
     return ok, bad
-
-
-def _log(path, row):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        import datetime
-        row = dict(row, ts=datetime.datetime.now().isoformat())
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row) + "\n")
-    except OSError as e:
-        log.warning("fcc_gate: could not append %s: %s", path, e)
 
 
 def remember_rejects(asins):

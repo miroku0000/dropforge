@@ -25,7 +25,7 @@ in ~/Downloads (download via ai_ebay_download_automagical.py ebay_ads_report_7da
 Usage:
     python ai_ebay_adrate_controller.py --dry-run
     python ai_ebay_adrate_controller.py
-    python ai_ebay_adrate_controller.py --roas-floor 12.5 --max-cap 8 --min-cap 5 --step 2
+    python ai_ebay_adrate_controller.py --roas-floor 10.0 --max-cap 10 --min-cap 5 --step 2
 """
 
 import os
@@ -108,8 +108,10 @@ def main():
     ap = argparse.ArgumentParser(description="Auto-manage the automagical Promoted Listings ad rate cap")
     # 2026-10-21: ~17% gross margin before ads; a 14% cap left 5% after ads.
     # Cap ads at 8% (ROAS floor 12.5 = 1/8%) so ad spend can't eat the margin.
-    ap.add_argument("--roas-floor", type=float, default=12.5, help="Min ROAS to keep raising (default 12.5 = 8%% rate)")
-    ap.add_argument("--max-cap", type=float, default=8.0)
+    # 2026-12-23 board decision: cap 8% -> 10% (ROAS floor 10.0 = 1/10%), pricing floor
+    # STAYS 17% (accepting worst-case target over break-even 9% -> 7%; pricing_floor.py untouched).
+    ap.add_argument("--roas-floor", type=float, default=10.0, help="Min ROAS to keep raising (default 10.0 = 10%% rate)")
+    ap.add_argument("--max-cap", type=float, default=10.0)
     ap.add_argument("--min-cap", type=float, default=5.0)
     ap.add_argument("--step", type=float, default=2.0)
     ap.add_argument("--min-sales", type=int, default=5, help="Min promoted sales in report to act (default 5)")

@@ -325,15 +325,18 @@ def _prefilter_asins(asins: list[str], titles: dict | None = None) -> list[str]:
     later guard is too late. Until 2026-12-03 the titles were never passed."""
     try:
         from listing_prefilter import filter_asins
+        from fcc_gate import ready
         kept, dropped = filter_asins(asins, token=None, titles=titles)
+        if titles is not None:
+            kept = [a for a in kept if titles.get(a) or ready([a], stage="scrape")]
         n = sum(len(v) for v in dropped.values())
         if n:
             summary = ", ".join(f"{len(v)} {k}" for k, v in dropped.items() if v)
             print(f"  Pre-filter: dropped {n}/{len(asins)} ({summary})")
         return kept
     except Exception as e:  # never let filtering break scraping
-        print(f"  Pre-filter skipped ({e})")
-        return asins
+        print(f"  Pre-filter unavailable, holding batch ({type(e).__name__})")
+        return []
 
 # Bulk / case-quantity SKUs never convert on eBay (a 12-pack at $313 sits next to
 # $15 singles) and each one burns $-cap that three fast items could use. The
@@ -513,9 +516,16 @@ def main():
                         continue
 
                     # Skip ASINs PriceYak will predictably reject (blacklist / known permanent fail)
-                    if not _prefilter_asins([details["asin"]], {details["asin"]: details.get("title") or ""}):
+                    if not _prefilter_asins([details["asin"]]):
                         print(f"✗ Skipped (pre-filter): {details['asin']}")
                         continue
+
+                    from fcc_gate import check
+                    allowed, decision = check(details["asin"], details.get("title"), product_page=html)
+                    if not allowed:
+                        continue
+                    if decision.startswith("FCC ID "):
+                        details["fcc_verified_id"] = decision[7:]
 
                     if market_gate:
                         try:
@@ -573,7 +583,7 @@ def main():
                     page_titles = extract_asin_titles_from_browse_page(html)
                     untitled = sum(1 for a in asins if not page_titles.get(a))
                     if untitled:
-                        print(f"  Title gate: {untitled}/{len(asins)} card(s) had no readable title (not checked)")
+                        print(f"  Title gate: {untitled}/{len(asins)} card(s) had no readable title (source verification required)")
                     asins = _prefilter_asins(asins, page_titles)
 
                 # eBay market gate, last: it spends eBay Browse quota, so only
@@ -598,6 +608,7 @@ def main():
                     for asin in asins:
                         product_data = {
                             "asin": asin,
+                            "title": page_titles.get(asin),
                             "url": f"https://www.amazon.com/dp/{asin}",
                             "source": "browse_page"
                         }

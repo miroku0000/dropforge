@@ -339,6 +339,9 @@ def main():
                         except ValueError:
                             pass  # can't parse price, let it through
 
+                    from fcc_gate import check
+                    if not check(details["newegg_item"], details["title"], retailer="newegg")[0]:
+                        continue
                     with open(os.path.join(NEWEGG_DIR, f"{details['newegg_item']}.json"), "w") as f:
                         json.dump(details, f, indent=2)
 
@@ -350,7 +353,10 @@ def main():
                     print(f"✓ Product page scraped: {details['title'][:50]}...")
                     print(f"  Item: {details['newegg_item']}, Price: ${details.get('price', 'N/A')}")
             else:
-                items = extract_items_from_browse_page(html)
+                from fcc_gate import ready
+                titles = {extract_newegg_item(link["href"]): link.get_text(" ", strip=True)
+                          for link in BeautifulSoup(html, "html.parser").select("a.item-title[href]")}
+                items = ready(extract_items_from_browse_page(html), titles, "newegg", "scrape")
 
                 # Scrape-time price gate: Newegg search/deal/best-seller pages
                 # carry opaque N= facet ids we can't build generically, so enforce
@@ -374,6 +380,7 @@ def main():
                     for it in items:
                         product_data = {
                             "newegg_item": it,
+                            "title": titles.get(it),
                             "url": f"https://www.newegg.com/p/{it}",
                             "source": "browse_page",
                         }

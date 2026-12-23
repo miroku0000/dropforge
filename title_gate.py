@@ -30,6 +30,7 @@ module that fails to import is logged once and skipped, so sourcing keeps runnin
 with the remaining rules (and says so).
 """
 import logging
+import fcc_scope
 import re
 
 log = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ def _rf_scope(title):
         import ai_ebay_fcc_guard as G
     except Exception as e:                      # heavy imports; never break sourcing
         _warn_once("FCC/RF", e)
-        return None
+        return "scope unavailable"
     ok, why_ = G.in_rf_scope(title, "")
     return why_ if ok else None
 
@@ -158,6 +159,7 @@ def why(title, rf=True):
             return "radio: %s" % r
     except Exception as e:
         _warn_once("radio", e)
+        return "hold: radio rules unavailable"
     m = BANNED.search(t)
     if m:
         return "banned: %s" % m.group(0).lower()
@@ -168,6 +170,11 @@ def why(title, rf=True):
     if m and not POWER_SAVER_EXCLUDE.search(t):
         return "banned: power-saver plug (%s)" % " ".join(m.group(0).lower().split())[:40]
     if rf:
+        if fcc_scope.nonradio(t):
+            return None
+        signal = fcc_scope.signal(t)
+        if signal:
+            return "rf: " + signal
         m = RF_EXTRA.search(t)
         if m:
             return "rf: %s" % m.group(0).lower()

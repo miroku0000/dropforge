@@ -1,26 +1,23 @@
 {
  "_how": "One store-wide change at a time. Every lever in current.frozen is held by airotate (test_hold.py) until this file is advanced; from read_on the daily digest says the test is ready to read. To move on: record the result, move the next entry from queue to current, set started/read_on, and add a line to EVENTS in traffic_clean.py.",
  "current": {
-  "change": "floor margin 20.7% -> 17%",
-  "started": "2026-11-20",
-  "read_on": "2026-12-04",
-  "judge_by": "on-eBay shopper views per 1,000 listings/day (traffic_clean.py, 7-day avg) and orders per week vs the 2, 1, 1, 3 before",
+  "change": "ad cap 8% -> 10% (floor margin STAYS 17%; board decision 2026-12-23 accepts worst-case target over break-even 9% -> 7%; pricing_floor.py unchanged)",
+  "started": "2026-12-23",
+  "read_on": "2027-01-06",
+  "judge_by": "on-eBay shopper views per 1,000 listings/day (traffic_clean.py, 7-day avg), promoted sales, and margin after ads vs baseline",
+  "baseline": {
+   "views_wow": "-20% w/w",
+   "margin_after_ads": "15.7% (Dec)",
+   "trailing_ads": "$212.06 ad fees / $2,650.81 promoted sales (8.0% effective rate)"
+  },
+  "controller": "ai_ebay_adrate_controller.py defaults max-cap 10.0, roas-floor 10.0 (were 8.0 / 12.5); live cap set to 10.0 on 2026-12-23",
   "frozen": [
-   "ad_cap",
    "pricing_rules",
    "margin_guard",
    "sourcing_weights"
   ]
  },
  "queue": [
-  {
-   "change": "ad cap 8% -> 10-12% (floor margin must cover it: floor = ad rate + 9%)",
-   "frozen": [
-    "pricing_rules",
-    "margin_guard",
-    "sourcing_weights"
-   ]
-  },
   {
    "change": "weighted sourcing draw on (scrape leans toward viewed eBay categories)",
    "frozen": [
@@ -55,5 +52,20 @@
   "Zik-sourced group (from 2026-11-22; 150 a day from 11-24): products a competitor sold in the last 30 days, tagged in data/zik_cohort.jsonl -- read with python zik_import.py --report, which splits it by slice (base $35-225, high $225-400 at ~60 scanned a day, bulk = competitor stores on Sundays), by competitor sales, and by whether we undercut the proven seller",
   "Zik trending niches run first in the Amazon scrape (from 2026-11-23, priority_terms.py): up to a third of the daily 300-search draw; the weighted-draw lever itself is untouched"
  ],
- "results": []
+ "results": [
+  {
+   "change": "floor margin 20.7% -> 17%",
+   "started": "2026-11-20",
+   "read_on": "2026-12-04",
+   "judge_by": "on-eBay shopper views per 1,000 listings/day (traffic_clean.py, 7-day avg) and orders per week vs the 2, 1, 1, 3 before",
+   "frozen": [
+    "ad_cap",
+    "pricing_rules",
+    "margin_guard",
+    "sourcing_weights"
+   ],
+   "ended": "2026-12-23",
+   "result": "Not formally read (ready since 2026-12-04). Superseded 2026-12-23 by board decision: keep floor at 17% and start the ad-cap test. State at hand-off: margin after ads 15.7% (Dec), views -20% w/w."
+  }
+ ]
 }

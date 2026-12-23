@@ -15,6 +15,9 @@ pipeline.
 
 ## Architecture at a glance
 
+Store operators handling stuck orders on ruby should follow the
+[manual Amazon ordering SOP](docs/manual-amazon-ordering-sop.md).
+
 ```mermaid
 flowchart TB
     subgraph disc["Term discovery"]

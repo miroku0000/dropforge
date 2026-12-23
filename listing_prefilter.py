@@ -161,10 +161,8 @@ def active_asins(token, force=False):
 def filter_asins(asins, token=None, use_active=True, titles=None, fcc=True):
     """Return (kept, dropped) where dropped = {reason: [asins]}. Order preserved.
 
-    `titles` is an optional {asin: title} map. Neither production caller has
-    titles at submit time (both pass bare ASIN lists), so the pest *title* check
-    only fires for callers that can supply them; bare-ASIN submissions are
-    covered by the pest-ASIN ledger here and by the daily Stage 3 sweep.
+    Titles supplied by scrapers are screened here. clean() also checks final
+    submissions, including bare ASINs, immediately before create_batch.
     """
     bl = load_blacklist()
     rej = load_rejected()
@@ -194,10 +192,10 @@ def filter_asins(asins, token=None, use_active=True, titles=None, fcc=True):
             dropped["policy_quarantine"].append(a)
         elif titles.get(a) and _is_pest_title(titles[a]):
             dropped["pest_title"].append(a)
-        elif titles.get(a) and _gate_decision(a, titles[a], fcc=fcc):
+        elif titles.get(a) and (decision := _gate_decision(a, titles[a], fcc=fcc)):
             # Everything else the pre-submit title gate refuses: wide pesticide
             # reading, radios, RF devices, banned product types (title_gate.py).
-            gate_reasons[a] = _gate_decision(a, titles[a], fcc=fcc)
+            gate_reasons[a] = decision
             key = "pest_title" if gate_reasons[a].startswith("pest") else "policy_title"
             dropped[key].append(a)
         elif u in rej:
@@ -217,36 +215,13 @@ _fcc_cache = {}
 
 
 def _gate_decision(asin, title, fcc=True):
-    """Why this title must not be submitted, or None.
-
-    RF is the one class that gets a second question. title_gate refuses EVERY
-    RF-scope title because PriceYak creates the listing with no FCC ID and eBay
-    hides it within minutes. But a device whose Amazon page publishes an FCC ID
-    is perfectly listable -- the FCC guard puts the ID on the listing. So for
-    an RF refusal we check the source page (fcc_gate) and let it through when
-    an ID is actually published. Verified 2026-12-05: of 9 RF products eBay
-    hid, the old radio_filter caught 0 and this scope catches 9; the UNIKOO 4G
-    walkie-talkie (FCC ID 2BQXTP150N) is correctly allowed instead of blocked.
-
-    Result is cached per ASIN so a batch never fetches the same page twice.
-    """
-    why = _gate_why(title)
-    if not why or not why.startswith("rf:") or not fcc:
-        return why
-    if asin in _fcc_cache:
-        allow, reason = _fcc_cache[asin]
-    else:
-        try:
-            import fcc_gate
-            allow, reason = fcc_gate.check(asin, title)
-        except Exception as e:                  # never break sourcing
-            log.warning("fcc_gate unavailable (%s); keeping the RF block", str(e)[:90])
-            return why
-        _fcc_cache[asin] = (allow, reason)
+    import fcc_gate
+    if not fcc:
+        return _gate_why(title)
+    allow, reason = fcc_gate.check(asin, title)
     if allow:
-        log.info("  %s: RF but source page publishes %s -- allowed", asin, reason)
         return None
-    return "rf: %s" % reason
+    return reason if reason.startswith(("radio:", "pest", "banned:", "hold:")) else "rf: " + reason
 
 
 def _gate_why(title):
@@ -254,8 +229,8 @@ def _gate_why(title):
     try:
         import title_gate
     except Exception as e:          # pragma: no cover
-        log.warning("title_gate unavailable (%s); policy title gate is OFF", e)
-        return None
+        log.warning("title_gate unavailable (%s); holding submission", e)
+        return "hold: title policy unavailable"
     return title_gate.why(title)
 
 
@@ -283,7 +258,12 @@ def _is_pest_title(title):
 
 def clean(asins, token=None, use_active=True, label="", titles=None):
     """Filter `asins`, log a one-line summary, and return the kept list."""
-    kept, dropped = filter_asins(asins, token=token, use_active=use_active, titles=titles)
+    from fcc_gate import ready
+    kept, dropped = filter_asins(asins, token=token, use_active=use_active)
+    before = len(kept)
+    kept = ready(kept, titles)
+    if len(kept) != before:
+        log.info("Publication policy held or rejected %d/%d (%s)", before - len(kept), before, label)
     n_drop = sum(len(v) for v in dropped.values())
     if n_drop:
         summary = ", ".join("{} {}".format(len(v), k) for k, v in dropped.items() if v)

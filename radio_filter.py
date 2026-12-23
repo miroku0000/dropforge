@@ -20,8 +20,11 @@ Accessories with no transmitter (a silicone key-fob cover, a key-fob pouch) are
 exempt.
 """
 import re
+from fcc_scope import passive
 
 RADIO = re.compile(r"(?:"
+    r"\b(?:frs|gmrs)\b(?!\s*(?:car|coupe|scion))|\bpoc\s+(?:handset|transceiver|walkie|push.to.talk)|"
+    r"\b(?:replacement |transmitting )?keyless[ -]entry[ -](?:transmitter|remote)|"
     r"walkie[\s\-]*talk\w*|"
     r"\b(?:two|2)[\s\-]*way\s+radios?\b|"
     r"\b(?:frs|gmrs|poc)\b[^.]{0,20}\bradios?\b|\bradios?\b[^.]{0,20}\b(?:frs|gmrs)\b|"
@@ -43,7 +46,9 @@ def why(text):
     """The matched phrase, or None."""
     t = _norm(text)
     m = RADIO.search(t)
-    if not m or EXEMPT.search(t):
+    if re.search(r"(?i)\b(?:scion|toyota|subaru)\b.{0,35}\bfr[ -]?s\b", t):
+        return None
+    if not m or EXEMPT.search(t) or passive(t):
         return None
     return m.group(0).lower()
 

@@ -41,7 +41,7 @@ import argparse
 import logging
 from datetime import datetime, timedelta
 
-from pnl_month import py_login, fetch_orders_until, cost_of
+from pnl_month import py_login, fetch_orders_until, cost_of, is_cancelled
 from pricing_floor import (floor_margin_pct, recovered_cost, is_sale_reversed,
                            describe as describe_floor)
 from priceyak_margins import get_account, put_pricer, backup_pricer, BACKUP_DIR
@@ -133,7 +133,7 @@ def realized_sales(token, days, ad_rate=0.0):
     orders = fetch_orders_until(token, start_ts)
     rows = []
     for o in orders:
-        if (o.get("created_time") or 0) < start_ts or o.get("cancelled"):
+        if (o.get("created_time") or 0) < start_ts or is_cancelled(o):
             continue
         revenue = (o.get("amount_paid") or 0) / 100.0
         cost, src, _note = cost_of(o)

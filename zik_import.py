@@ -272,7 +272,8 @@ def main():
     if r.status_code != 200:
         print(getattr(r, "text", "")[:400])
         return 1
-    record(picked, origin)
+    submitted = set(getattr(r, "submitted_ids", ()))
+    record([(a, n) for a, n in picked if a in submitted], origin)
     return 0
 
 

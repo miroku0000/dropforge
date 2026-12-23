@@ -17,7 +17,7 @@ import calendar
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from pnl_month import py_login, fetch_orders_until, cost_of
+from pnl_month import py_login, fetch_orders_until, cost_of, is_cancelled
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 
@@ -31,7 +31,7 @@ def pac_bounds(year, month):
 
 def month_cogs(orders, year, month):
     start, end = pac_bounds(year, month)
-    mo = [o for o in orders if start <= (o.get("created_time") or 0) < end and not o.get("cancelled")]
+    mo = [o for o in orders if start <= (o.get("created_time") or 0) < end and not is_cancelled(o)]
     cogs = 0.0
     unknown = []
     for o in mo:

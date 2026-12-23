@@ -79,7 +79,37 @@ def test_return_status_with_refund_still_wins():
 
 
 def test_manual_amazon_cost_unchanged():
-    assert P.cost_of(_order(MANUAL_AMAZON))[0] == 71.64
+    assert P.cost_of(_order(MANUAL_AMAZON + " - order locked"))[:2] == (71.64, "note")
+
+
+BUYER_CANCEL = "buyer cancellation approved on eBay 12/16/2026 - DO NOT FULFILL - order locked"
+
+
+def test_approved_cancellation_before_and_after_priceyak_sync():
+    from pnl_build import month_cogs
+
+    assert P.parse_note_cost(BUYER_CANCEL) is None
+    for state, flag in (("submitted", False), ("failure", True)):
+        order = _order(BUYER_CANCEL, state=state, cancelled=flag, disable_ao=True,
+                       created_time=1797475685, amount_paid=14408, destination_fees=1982)
+        assert P.cost_of(order) == (0.0, "cancelled", BUYER_CANCEL)
+        assert month_cogs([order], 2026, 12) == {"orders": 0, "cogs": 0.0, "unknown": []}
+
+
+def test_buyer_cancellation_variants_and_nonfinal_holds():
+    for note in ("Buyer cancelled on eBay", "BUYER CANCELED - do not fulfill",
+                 "buyer cancellation approved", "Buyer cancelation approved: order locked"):
+        assert P.cost_of(_order(note))[:2] == (0.0, "cancelled")
+    for note in ("buyer cancellation requested", "DO NOT FULFILL - order locked",
+                 "buyer cancelled request", "buyer cancellation not approved"):
+        assert P.cost_of(_order(note))[:2] == (0.0, "none")
+
+
+def test_fulfilled_costs_survive_lock_or_conflicting_note():
+    zinc = {"price_components": {"converted_payment_total": 4567}}
+    for note in ("delivered", BUYER_CANCEL):
+        assert P.cost_of(_order(note, state="success", zinc_response_blob=zinc))[:2] == (45.67, "zinc")
+    assert P.cost_of(_order(BUYER_CANCEL + " - cost = $71.64"))[:2] == (71.64, "note")
 
 
 # ---------------------------------------------------------------- cancels

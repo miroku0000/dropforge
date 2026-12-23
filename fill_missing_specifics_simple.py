@@ -26,16 +26,11 @@ def llm_fill_missing_specifics(
         missing_required: List of required specifics that are missing
         missing_preferred: List of preferred specifics that are missing
         missing_optional: List of optional specifics that are missing
-        llm_function: Function to call LLM (defaults to generate_description_with_llm)
+        llm_function: Optional override for generating the response.
     
     Returns:
         Dictionary of filled specifics {"Brand": "Nike", "Color": "Black"}
     """
-    
-    # Import here to avoid circular imports
-    if llm_function is None:
-        from ebay_utils import generate_description_with_llm
-        llm_function = generate_description_with_llm
     
     # Combine missing lists - prioritize required, then preferred, then optional
     all_missing = []
@@ -107,7 +102,11 @@ JSON Response:"""
 
     try:
         # Call LLM
-        response = llm_function(prompt, title)
+        if llm_function is None:
+            from llm_backend import complete
+            response, _ = complete(prompt, what="item specifics")
+        else:
+            response = llm_function(prompt, title)
         
         # Extract JSON from response
         # Try to find JSON object in response

@@ -166,18 +166,27 @@ def load_traffic():
     return out, window
 
 
-def zero_click(it, now, traffic):
-    """Rule D: ANY price, 0 sales, listed > ZERO_CLICK_MIN_AGE_DAYS ago, and zero
+def zero_click(it, now, traffic, min_age_days=None):
+    """Rule D: ANY price, 0 sales, 0 watchers, listed > min_age_days ago, and zero
     page views across the traffic-report window. 61% of the store sat in this
-    bucket on 2026-09-19; each such listing holds $-cap a fresh item could use."""
+    bucket on 2026-09-19; each such listing holds $-cap a fresh item could use.
+
+    min_age_days defaults to ZERO_CLICK_MIN_AGE_DAYS (45). Randy's standing
+    "dead listing" definition uses 14+ days, so --zero-click-min-age exposes it.
+    The zero-watchers test is part of that definition: a watched listing is not
+    dead, however few clicks it has drawn.
+    """
+    min_age = ZERO_CLICK_MIN_AGE_DAYS if min_age_days is None else min_age_days
     price = (it.get("price") or 0) / 100.0
     if (it.get("quantity") or 0) <= 0 or price <= 0 or (it.get("order_count") or 0) > 0:
         return None
+    if (it.get("watch_count") or 0) > 0:
+        return None
     age_d = (now - (it.get("created_time") or now)) / 86400.0
-    if age_d <= ZERO_CLICK_MIN_AGE_DAYS:
+    if age_d <= min_age:
         return None
     if traffic.get(str(it.get("itemid"))):
-        return "D: 0 clicks in report window, 0 sales, >%dd" % ZERO_CLICK_MIN_AGE_DAYS
+        return "D: 0 clicks in report window, 0 sales, 0 watchers, >%dd" % min_age
     return None
 
 
@@ -215,6 +224,10 @@ def main():
                     help="Cap zero-click (rule D) listings ended per run, priciest first (default 150). "
                          "Paced so the freed cap roughly matches what one day's scrape can refill.")
     ap.add_argument("--no-zero-click", action="store_true", help="Disable rule D")
+    ap.add_argument("--zero-click-min-age", type=int, default=None,
+                    dest="zero_click_min_age",
+                    help="Rule D minimum listing age in days (default %d). Randy's standing "
+                         "dead-listing definition uses 14." % ZERO_CLICK_MIN_AGE_DAYS)
     ap.add_argument("--aggressive", action="store_true",
                     help="Lower the price/age bars (auto-enabled while eBay $ headroom < $%d)" % AGGRESSIVE_BELOW)
     args = ap.parse_args()
@@ -260,7 +273,7 @@ def main():
             if reason:
                 extra.append((str(it.get("itemid")), price, reason + " [aggressive]", title))
                 continue
-        reason = zero_click(it, now, traffic) if traffic else None
+        reason = zero_click(it, now, traffic, args.zero_click_min_age) if traffic else None
         if reason:
             zc.append((str(it.get("itemid")), price, reason, title))
     cull.sort(key=lambda x: -x[1])  # end priciest first (most cap per delist)

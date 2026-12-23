@@ -24,7 +24,7 @@ import pandas as pd
 
 # Reuse the PriceYak API helpers from the monthly P&L so there is a single
 # source of truth for login / paging / per-order cost logic.
-from pnl_month import py_login, fetch_orders_until, cost_of
+from pnl_month import py_login, fetch_orders_until, cost_of, is_cancelled
 
 logging.basicConfig(
     level=logging.INFO,
@@ -68,7 +68,7 @@ def get_sales(start_ts, end_ts):
     orders = fetch_orders_until(token, start_ts)
     return [o for o in orders
             if start_ts <= (o.get('created_time') or 0) < end_ts
-            and not o.get('cancelled')]
+            and not is_cancelled(o)]
 
 
 def main():

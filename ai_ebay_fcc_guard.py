@@ -177,37 +177,24 @@ BAD_FCC = re.compile(r"^(id|number|none|n/?a|not|available|compliance|certified|
 
 
 def find_fcc_id(page_html):
-    """(value, where) read off a product page, or (None, why-not). Label required."""
-    txt = re.sub(r"<script.*?</script>|<style.*?</style>", " ", page_html, flags=re.S | re.I)
-    txt = _html.unescape(re.sub(r"<[^>]+>", " ", txt))
+    """Only labeled visible text. Never match tokens in URLs, scripts or offers."""
+    txt = re.sub(r"(?is)<(script|style|noscript|template)\b[^>]*>.*?(?:</\1\s*>|$)", " ", page_html)
+    txt = _html.unescape(re.sub(r"<!--.*?-->|<[^>]+>", " ", txt, flags=re.S))
+    txt = re.sub(r"(?i)(?:https?://|www\.|offerListingId)\S*", " ", txt)
     txt = re.sub(r"\s+", " ", txt)
-    for m in FCC_RE.finditer(txt):
-        val = m.group(1).strip().rstrip(".,;)").replace(" ", "").upper()
-        if BAD_FCC.match(val) or len(val) < 4 or not re.search(r"\d", val):
-            continue
-        # An FCC ID is a 3-5 character grantee code plus a product code of at
-        # most 14, so 17 characters is the hard ceiling. Anything longer is not
-        # an ID. Caught by test.
-        if len(val) > 17:
-            continue
-        # "FCC" must be a standalone token, not letters inside a larger blob.
-        # Amazon pages embed base64 offerListingIds such as
-        # "...Bkp%2BjfCC4tMTIrBxFYCelczRB2JjK9oEoq85..." whose "fCC" matched
-        # case-insensitively and yielded a 19-character non-ID that was written
-        # to a live listing on 2026-12-01. Caught by test.
-        before = txt[max(0, m.start() - 1):m.start()]
-        if before and (before.isalnum() or before in "%+/="):
-            continue
-        # Inside a long unbroken token there is no real label. Require some
-        # whitespace in the preceding window.
-        window = txt[max(0, m.start() - 28):m.start()]
-        if window and " " not in window:
-            continue
-        return val, txt[max(0, m.start() - 90):m.end() + 60].strip()
-    if re.search(r"\bFCC\b", txt):
-        m = re.search(r".{0,80}\bFCC\b.{0,80}", txt)
-        return None, "mentions FCC, no parseable ID :: " + (m.group(0) if m else "")
-    return None, "no 'FCC' string on the page"
+    ids = {}
+    for m in re.finditer(r"(?i)(?<![\w%+/=?&#.-])FCC\s+(?:ID(?:ENTIFIER)?|NO\.?|NUMBER)"
+                         r"(?:\s*[:#-]\s*|\s+)([A-Z0-9][A-Z0-9-]{3,16})(?![\w%+/=&-])", txt):
+        val = m[1].upper()
+        if (not BAD_FCC.match(val) and re.search(r"\d", val)
+                and re.fullmatch(r"(?:2[A-Z0-9]{4}|[A-Z][A-Z0-9]{2})[A-Z0-9-]+", val)
+                and not val.endswith("-")):
+            ids[val] = m.group(0)
+    if len(ids) == 1:
+        return next(iter(ids.items()))
+    if ids:
+        return None, "conflicting FCC IDs"
+    return None, "mentions FCC, no parseable ID" if re.search(r"(?i)\bFCC\b", txt) else "no 'FCC' string on the page"
 
 
 def in_rf_scope(title, category):
@@ -220,8 +207,14 @@ def in_rf_scope(title, category):
     """
     t = title or ""
     cat = str(category or "")
+    from fcc_scope import nonradio
+    if nonradio(t):
+        return False, "excluded: passive or non-radio"
     if cat in NEVER_RF_CATEGORIES:
         return False, "never-RF category %s" % cat
+    from radio_filter import RADIO, why as radio_ban
+    if RADIO.search(t) and not radio_ban(t):
+        return False, "excluded: passive radio accessory"
     if RF_EXCLUDE.search(t):
         return False, "excluded: %r" % RF_EXCLUDE.search(t).group(0)
     # Wired AUDIO only: a wired in-ear monitor has no radio, but a wired-to-
@@ -360,11 +353,32 @@ def main():
         item = L.get("itemid")
         asin = (L.get("product") or {}).get("product_id") or L.get("destination_product_id")
         specs, title, _desc = SR.get_listing(item, ebtoken)
+        if not title:
+            failed.append((item, asin, "unverified eBay listing"))
+            continue
         if any(k.strip().lower() == SPEC_NAME.lower() for k in specs):
             skipped.append(item)                      # already compliant: never touch
             continue
         page, err = amazon_page(asin, cb) if asin else ("", "no ASIN on the listing")
-        fcc, where = (None, err) if not page else find_fcc_id(page)
+        from fcc_gate import evidence
+        try:
+            from fcc_gate import source
+            if page:
+                actual, details = source(asin, page)
+                from fcc_scope import nonradio, STRONG
+                if nonradio(actual) or (re.search(r"(?i)\b(?:infrared|IR) (?:remote|control)", details)
+                                        and not STRONG.search(actual + " " + details)):
+                    failed.append((item, asin, "non-RF source, review only"))
+                    continue
+            model = next((v[0] for k, v in specs.items() if k.lower() == "model" and v
+                          and v[0].lower() not in {"does not apply", "n/a", "unknown"}), None)
+            fcc, where = evidence(asin, page, model) if page else (None, err)
+        except ValueError:
+            fcc, where = None, "unverified source"
+        if not page or where.startswith(("unverified", "conflicting")):
+            failed.append((item, asin, where))
+            log.warning("HOLD %s: %s", item, where)
+            continue
 
         if fcc:
             if args.dry_run:
